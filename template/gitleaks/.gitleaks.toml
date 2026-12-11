@@ -1,0 +1,23 @@
+# Gitleaks config: extend, don't replace, the built-in rule set.
+# Run with: gitleaks detect --source . --config gitleaks/.gitleaks.toml
+#
+# KNOWN GAP (do not rely on this file alone): gitleaks scans committed file content and commit
+# history. It does NOT scan `.git/config` — so a token embedded in a remote URL
+# (`https://<token>@github.com/...`) is invisible to it. That exact issue was found in this
+# incident by plain `git remote -v`, not by any scanner. Check remotes separately:
+#   git remote -v | grep -E '://[^@/]+@'
+[extend]
+useDefault = true
+
+# Credential embedded in a URL (https://user:token@host), e.g. in a script, doc or env file.
+[[rules]]
+id = "credential-in-url"
+description = "Password or token embedded in a URL"
+regex = '''(?i)\b(?:https?|git|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?|smtps?)://[^\s/:@'"<>$]*:([^\s/@'"<>${}]{8,})@'''
+secretGroup = 1
+
+# To allowlist a confirmed-safe match later (gitleaks rejects an empty allowlist), uncomment and
+# fill in at least one of commits/paths/regexes/stopwords — never add a real credential here:
+# [[allowlists]]
+# description = "Known-safe matches"
+# regexes = ["example-placeholder-pattern-not-a-real-secret"]

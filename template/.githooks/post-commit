@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# AFTER every commit — including one made with `git commit --no-verify`, which skips pre-commit.
+# Git has no hook that runs BEFORE a commit exists that --no-verify doesn't also skip, so a bad
+# commit can never be refused outright — that is true of every hook framework, not just this one.
+# Instead: the moment it lands, this immediately UNDOES it (git reset --soft), so it never sticks.
+# Nothing is lost — your changes stay staged exactly as they were, ready to fix and re-commit.
+# Opt out (warn only, old behavior): GUARD_AUTOUNDO=0
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+if ! ./scripts/security/guard.sh; then
+  sha="$(git log -1 --format=%h)"
+  echo "" >&2
+  echo "🚨 Commit $sha failed repo-guard (likely made with --no-verify, which skips pre-commit)." >&2
+  if [ "${GUARD_AUTOUNDO:-1}" = "0" ]; then
+    echo "   GUARD_AUTOUNDO=0 — not undoing automatically. Do NOT push this commit until fixed." >&2
+  elif git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
+    git reset --soft HEAD~1
+    echo "   ↩ Commit undone automatically (git reset --soft HEAD~1). Nothing is lost — your" >&2
+    echo "     changes are staged exactly as they were. Fix the files above, then re-commit." >&2
+  else
+    echo "   This is the repo's first commit, so it can't be auto-undone (no parent to reset to)." >&2
+    echo "   Fix the files above, then: git commit --amend" >&2
+  fi
+fi
+exit 0

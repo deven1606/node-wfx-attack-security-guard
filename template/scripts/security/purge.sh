@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# repo-guard purge: removes suspicious files. Every removed file is first copied (non-executable)
+# to .git/guard-quarantine/<timestamp>/ so nothing is lost.
+# Modes:  --index   (pre-merge-commit: files staged by the merge; deletion is staged for a follow-up commit)
+#         --merged  (post-merge: files changed between ORIG_HEAD and HEAD; deletion is left staged)
+#         --all     (manual, via scripts/security/clean.sh: the WHOLE working tree, tracked + untracked)
+# --all is a DRY RUN by default (lists only) — pass --yes to actually remove. --index/--merged
+# always remove (that's the point of running automatically from a hook).
+# Disable auto modes with GUARD_PURGE=0.
+set -uo pipefail
+mode="${1:---merged}"
+[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-1}" = "0" ] && exit 0
+cd "$(git rev-parse --show-toplevel)"
+ROOT="$PWD"
+ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
+# Never purge the guard's own files or lockfiles/binaries/vendored dirs.
+SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean)\.sh$|^\.githooks/|^(repo-guard/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
+
+yes=0
+case "$mode" in
+  --index)  list=$(git diff --cached --name-only --diff-filter=AM HEAD) ;;
+  --merged) git rev-parse -q --verify ORIG_HEAD >/dev/null || exit 0
+            list=$(git diff --name-only --diff-filter=AM ORIG_HEAD HEAD) ;;
+  --all)    [ "${2:-}" = "--yes" ] && yes=1
+            list=$(git ls-files -co --exclude-standard) ;;
+  *) echo "usage: purge.sh --index|--merged|--all [--yes]" >&2; exit 2 ;;
+esac
+
+reason() {  # prints a reason if file $1 is suspicious
+  local f="$1"
+  case "$f" in */*) ;; *.*|.*) ;; *) echo "$f" | grep -qE "^($ALLOW)$" || { echo "unknown extensionless root file"; return; } ;; esac
+  grep -qE '([;{})][[:space:]]{40,}[^[:space:]/*]|[[:space:]]{40,}[^[:space:]].{200})' "$f" && { echo "whitespace-padded hidden code"; return; }
+  case "$f" in *.config.*|*.mjs|*.cjs|.eslintrc*|.babelrc*)
+    grep -qE 'child_process|eval[[:space:]]*\(|new[[:space:]]+Function|\.exec(Sync)?\(|spawn(Sync)?\(' "$f" \
+      && { echo "config file uses eval/child_process/exec"; return; } ;; esac
+  # Known obfuscator-payload shape: hex-array decoder + self-defend rotation + XOR/TextDecoder + global write.
+  local hits=0
+  grep -qE "\['push'\]\([A-Za-z_$][A-Za-z0-9_$]*\['shift'\]\(\)\)" "$f" && hits=$((hits+1))
+  grep -qE 'new TextDecoder\(\)' "$f" && hits=$((hits+1))
+  grep -qE 'new Uint8Array\(' "$f" && hits=$((hits+1))
+  grep -qE "[.a-zA-Z'\"]match['\"]?\]?\(/\.\{1,2\}/g\)" "$f" && hits=$((hits+1))
+  grep -qE '\(global,\s*(require|module|exports)' "$f" && hits=$((hits+1))
+  grep -qE 'typeof module' "$f" && hits=$((hits+1))
+  [ "$hits" -ge 3 ] && { echo "matches known obfuscator-payload shape ($hits/6 markers)"; return; }
+}
+
+q="$(git rev-parse --absolute-git-dir)/guard-quarantine/$(date +%Y%m%d-%H%M%S)"
+removed=0; found=0
+while IFS= read -r f; do
+  [ -n "$f" ] && [ -f "$f" ] || continue
+  echo "$f" | grep -qE "$SKIP" && continue
+  r=$(reason "$f"); [ -n "$r" ] || continue
+  found=$((found+1))
+  if [ "$mode" = "--all" ] && [ "$yes" -ne 1 ]; then
+    echo "would remove: $ROOT/$f — $r" >&2
+    continue
+  fi
+  mkdir -p "$q/$(dirname "$f")" && cp "$f" "$q/$f.txt" && chmod 444 "$q/$f.txt"
+  if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+    git rm -qf -- "$f"
+  else
+    rm -f -- "$f"
+  fi
+  echo "🗑  removed $ROOT/$f — $r (copy: $q/$f.txt)" >&2
+  removed=$((removed+1))
+done <<< "$list"
+
+if [ "$mode" = "--all" ] && [ "$yes" -ne 1 ]; then
+  [ "$found" -gt 0 ] && echo "" >&2 && echo "$found suspicious file(s) found (dry run — nothing removed). Re-run with --yes to remove them." >&2
+  exit 0
+fi
+if [ "$removed" -gt 0 ]; then
+  echo "repo-guard purge: removed $removed suspicious file(s)$( [ "$mode" != "--all" ] && echo " brought in by the merge" )." >&2
+  [ "$mode" = "--merged" ] && echo "   Deletions are staged — review, then 'git commit'." >&2
+fi
+exit 0

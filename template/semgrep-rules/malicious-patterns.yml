@@ -1,0 +1,55 @@
+# General-purpose dangerous-construct rules (AST-aware, JS/TS), complementing obfuscation-detection.yml.
+# These catch legitimate-looking but risky code that an obfuscation-shape check wouldn't — and are not
+# specific to this incident's payload.
+rules:
+  - id: js-eval-use
+    languages: [js, ts]
+    severity: ERROR
+    message: "eval() executes a string as code — a common vector for hiding/loading payloads. Avoid it."
+    pattern: eval(...)
+
+  - id: js-function-constructor
+    languages: [js, ts]
+    severity: ERROR
+    message: "new Function(...) builds code from a string at runtime — functionally equivalent to eval()."
+    pattern-either:
+      - pattern: new Function(...)
+      - pattern: Function(...)
+
+  - id: js-child-process-dynamic-exec
+    languages: [js, ts]
+    severity: ERROR
+    message: >-
+      child_process exec()/execSync() with a non-literal command string risks running an
+      attacker- or environment-controlled shell command. Verify $CMD cannot be influenced by
+      untrusted input, or switch to execFile()/execFileSync() with an argument array.
+    patterns:
+      - pattern-either:
+          - pattern: $CP.exec($CMD, ...)
+          - pattern: $CP.execSync($CMD, ...)
+      - metavariable-pattern:
+          metavariable: $CMD
+          patterns:
+            - pattern-not: "\"...\""
+            - pattern-not: "'...'"
+            - pattern-not: "`...`"
+      # $CP must plausibly be a child_process handle, not any other object with an .exec() method —
+      # RegExp.prototype.exec($STR) is the common false positive this excludes (re.exec(x), /.../.exec(x)).
+      - metavariable-regex:
+          metavariable: $CP
+          regex: (?i)^(child_process|childProcess|cp|proc|process_utils|processUtils)$
+
+  - id: js-remote-code-download-and-run
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Downloads a remote URL and pipes it straight into a shell interpreter — runs whatever that
+      URL returns at the time of execution, with no review possible. Never do this in a script,
+      hook, or workflow that runs automatically.
+    patterns:
+      - pattern-regex: '(curl|wget)[^\n|]*\|\s*(sh|bash|zsh)\b'
+    # Markdown is prose, not an executable script/hook/workflow — exclude it so docs that *describe*
+    # this pattern (incident write-ups, this rule's own description, audit reports) don't self-trip.
+    paths:
+      exclude:
+        - "*.md"

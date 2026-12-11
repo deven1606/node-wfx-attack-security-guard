@@ -1,0 +1,51 @@
+name: Validate
+on:
+  pull_request:          # BEFORE merge: PR into ANY branch must pass
+  merge_group:           # BEFORE merge: final check in the merge queue
+  push:                  # AFTER merge/push: re-verify on EVERY branch (no branch filter)
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/security/guard.sh
+  scan:
+    needs: guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret scan (full history)
+        run: >-
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
+          git /repo --config /repo/gitleaks/.gitleaks.toml --redact --no-banner
+      - name: Static analysis
+        run: |
+          pipx run semgrep==1.187.0 scan --config semgrep-rules --metrics=off --error \
+            --exclude semgrep-rules --exclude gitleaks --exclude security-checks .
+  validate:
+    needs: guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: ./scripts/security/validate.sh
+  post-merge-alert:
+    # Only after a push/merge on any branch: if anything failed, open an issue so it is not missed.
+    if: ${{ failure() && github.event_name == 'push' }}
+    needs: [guard, scan, validate]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "${{ github.repository }}" \
+            --title "Post-merge validation failed on ${GITHUB_REF_NAME} (${GITHUB_SHA::7})" \
+            --body "Validation failed after merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

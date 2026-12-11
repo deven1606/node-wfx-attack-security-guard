@@ -1,0 +1,50 @@
+# Semgrep rules targeting the SHAPE of the obfuscated payload found in this incident (javascript-
+# obfuscator-style output), not instance-specific identifier names (those are randomized per build).
+# `languages: [generic]` makes these apply to ANY file regardless of extension — the actual
+# malicious sample in this incident had no extension at all, so JS/TS-only rules never saw it.
+# Same signatures as scripts/security/guard.sh's check 3b / scripts/security/purge.sh's reason(), as a second,
+# independent detection path using an industry-standard scanner instead of only bash+grep.
+rules:
+  - id: obfuscator-selfdefend-push-shift-loop
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      Array rotation via X['push'](Y['shift']()) is the "self-defending" loop javascript-obfuscator
+      inserts around its string table. Legitimate code essentially never writes this. Review the
+      full file.
+    patterns:
+      - pattern-regex: \['push'\]\([A-Za-z_$][A-Za-z0-9_$]*\['shift'\]\(\)\)
+
+  - id: obfuscator-whitespace-hidden-code
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      40+ consecutive whitespace characters immediately followed by code is the "push it off-screen"
+      trick used to hide a payload below an editor's visible width. Review this file in full, not
+      just what's visible.
+    patterns:
+      - pattern-regex: '([;{})][ \t]{40,}[^ \t\r\n/*]|[ \t]{40,}\S.{200})'
+
+  - id: obfuscator-global-patching-iife
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      An IIFE invoked directly as (global, require) / (global, module, exports) hands obfuscated code
+      the real global object and module system from inside what looks like ordinary minified JS —
+      seen in malicious payloads that patch `global`/`module` at load time. Treat as high-risk.
+    patterns:
+      - pattern-regex: \(global,\s*(require|module|exports)
+    # Markdown is prose, not executable code — exclude it so docs that *describe* this incident's
+    # payload shape (e.g. policies/incident-response.md) don't self-trip on the literal snippet.
+    paths:
+      exclude:
+        - "*.md"
+
+  - id: obfuscator-textdecoder-decode-pattern
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      new TextDecoder() combined with a byte array is a common way to decode a hidden, hex/XOR-
+      encoded payload at runtime. Not malicious by itself — check what it decodes and runs.
+    patterns:
+      - pattern-regex: new TextDecoder\(\)
