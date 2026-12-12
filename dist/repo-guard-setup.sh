@@ -4,7 +4,7 @@
 #   ./repo-guard-setup.sh /path/to/repo
 #   ./repo-guard-setup.sh --keep               # do not delete this script afterwards
 # A copy of this script placed inside the target repo deletes itself once installed.
-# Safe to re-run: unchanged files are skipped; changed files are updated with a .bak of yours.
+# Safe to re-run: old kit files are removed first, then reinstalled fresh.
 set -euo pipefail
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 T=""; KEEP=0
@@ -12,17 +12,19 @@ while [ $# -gt 0 ]; do case "$1" in -h|--help) sed -n '2,8p' "$0"; exit 0;; --ke
 T="${T:-$PWD}"
 git -C "$T" rev-parse --show-toplevel >/dev/null 2>&1 || { echo "✗ $T is not a git repo"; exit 1; }
 T="$(git -C "$T" rev-parse --show-toplevel)"
-new=0; upd=0; same=0
+new=0; same=0
 put() {  # put <relpath> <mode>; content on stdin
   local rel="$1" mode="$2" keep="${3:-}" tmp; tmp="$(mktemp)"; cat > "$tmp"
   if [ -n "$keep" ] && [ -e "$T/$rel" ]; then same=$((same+1)); rm -f "$tmp"; return; fi  # user-owned: never overwrite
   mkdir -p "$T/$(dirname "$rel")"
-  if [ ! -e "$T/$rel" ]; then new=$((new+1)); echo "  + $rel"
-  elif cmp -s "$tmp" "$T/$rel"; then same=$((same+1)); rm -f "$tmp"; return
-  else upd=$((upd+1)); cp "$T/$rel" "$T/$rel.bak"; echo "  ~ $rel (previous saved as $rel.bak)"; fi
+  rm -f "$T/$rel"; new=$((new+1)); echo "  + $rel"
   mv "$tmp" "$T/$rel"; chmod "$mode" "$T/$rel"
 }
 echo "▶ repo-guard → $T"
+# Clean reinstall: remove previously installed kit files first.
+for dir in scripts/security .githooks semgrep-rules gitleaks; do
+  [ -d "$T/$dir" ] && { rm -rf "$T/$dir"; echo "  - removed old $dir/"; }
+done
 put '.githooks/post-commit' 755  <<'RG_EOF_1'
 #!/usr/bin/env bash
 # AFTER every commit — including one made with `git commit --no-verify`, which skips pre-commit.
@@ -555,12 +557,33 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ./scripts/security/guard.sh
 
+# A human at a real local terminal may choose to push past a gitleaks/semgrep finding after
+# reading it (e.g. a confirmed-safe dev-only value not yet allowlisted). CI/PR runs (no controlling
+# terminal, or $CI set) always get the hard block below — there's nobody there to answer a prompt,
+# and that's the check that must never be bypassable.
+# Note: can't test stdin/stdout with `-t` here — git's pre-push hook pipes ref-update data on
+# stdin, so stdin is never a TTY even when run from a normal interactive `git push`. Test
+# /dev/tty directly instead, which reflects whether a real terminal is attached at all.
+confirm_override() {
+  if [ -z "${CI:-}" ] && { : </dev/tty; } 2>/dev/null; then
+    read -r -p "  Push anyway despite the finding above? [y/N] " reply </dev/tty || reply="n"
+    case "$reply" in
+      y|Y|yes|YES) echo "  ⚠ Overridden by $(git config user.name 2>/dev/null || echo "unknown") — pushing anyway."; return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 1
+}
+
 # Gitleaks: full commit-history secret scan. Open-source, free. Soft-skips if not installed on
 # this machine (repo-guard doesn't require it, but uses it whenever present) — install with:
 # brew install gitleaks (macOS) or see https://github.com/gitleaks/gitleaks#installing
 if command -v gitleaks >/dev/null 2>&1; then
   cfg=(); [ -f gitleaks/.gitleaks.toml ] && cfg=(--config gitleaks/.gitleaks.toml)
-  gitleaks detect --source . --no-banner "${cfg[@]}" || { echo "✗ gitleaks found a secret in history — see above. Do not push until resolved."; exit 1; }
+  gitleaks detect --source . --no-banner --verbose "${cfg[@]}" || {
+    echo "✗ gitleaks found a secret in history — see the file/line above.";
+    confirm_override || { echo "Do not push until resolved."; exit 1; }
+  }
 else
   echo "⚠ gitleaks not installed — skipping secret-history scan (brew install gitleaks)"
 fi
@@ -570,8 +593,10 @@ fi
 if command -v semgrep >/dev/null 2>&1 && [ -d semgrep-rules ]; then
   # Exclude the rule files themselves — their own descriptive text contains the pattern examples
   # they detect, which otherwise self-trips the generic-language rules.
-  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard . \
-    || { echo "✗ semgrep found a high-risk pattern — see above. Do not push until resolved."; exit 1; }
+  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard . || {
+    echo "✗ semgrep found a high-risk pattern — see the file/line above.";
+    confirm_override || { echo "Do not push until resolved."; exit 1; }
+  }
 elif ! command -v semgrep >/dev/null 2>&1; then
   echo "⚠ semgrep not installed — skipping static analysis (brew install semgrep)"
 fi
@@ -697,7 +722,7 @@ rules:
       - pattern-regex: new TextDecoder\(\)
 RG_EOF_17
 git -C "$T" config core.hooksPath .githooks
-echo "✓ $new new, $upd updated, $same unchanged. Git hooks enabled (core.hooksPath=.githooks)."
+echo "✓ $new files installed (old ones removed first), $same kept. Git hooks enabled (core.hooksPath=.githooks)."
 # Remove this installer from the project. The kit's own source repo (it has build.sh + template/) keeps it.
 if [ "$KEEP" = 0 ] && ! { [ -f "$T/build.sh" ] && [ -d "$T/template" ]; }; then
   case "$SELF" in "$T"/*) rm -f "$SELF"; echo "🗑  removed installer $SELF";; esac
