@@ -4,12 +4,33 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ./scripts/security/guard.sh
 
+# A human at a real local terminal may choose to push past a gitleaks/semgrep finding after
+# reading it (e.g. a confirmed-safe dev-only value not yet allowlisted). CI/PR runs (no controlling
+# terminal, or $CI set) always get the hard block below — there's nobody there to answer a prompt,
+# and that's the check that must never be bypassable.
+# Note: can't test stdin/stdout with `-t` here — git's pre-push hook pipes ref-update data on
+# stdin, so stdin is never a TTY even when run from a normal interactive `git push`. Test
+# /dev/tty directly instead, which reflects whether a real terminal is attached at all.
+confirm_override() {
+  if [ -z "${CI:-}" ] && { : </dev/tty; } 2>/dev/null; then
+    read -r -p "  Push anyway despite the finding above? [y/N] " reply </dev/tty || reply="n"
+    case "$reply" in
+      y|Y|yes|YES) echo "  ⚠ Overridden by $(git config user.name 2>/dev/null || echo "unknown") — pushing anyway."; return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 1
+}
+
 # Gitleaks: full commit-history secret scan. Open-source, free. Soft-skips if not installed on
 # this machine (repo-guard doesn't require it, but uses it whenever present) — install with:
 # brew install gitleaks (macOS) or see https://github.com/gitleaks/gitleaks#installing
 if command -v gitleaks >/dev/null 2>&1; then
   cfg=(); [ -f gitleaks/.gitleaks.toml ] && cfg=(--config gitleaks/.gitleaks.toml)
-  gitleaks detect --source . --no-banner "${cfg[@]}" || { echo "✗ gitleaks found a secret in history — see above. Do not push until resolved."; exit 1; }
+  gitleaks detect --source . --no-banner --verbose "${cfg[@]}" || {
+    echo "✗ gitleaks found a secret in history — see the file/line above.";
+    confirm_override || { echo "Do not push until resolved."; exit 1; }
+  }
 else
   echo "⚠ gitleaks not installed — skipping secret-history scan (brew install gitleaks)"
 fi
@@ -19,8 +40,10 @@ fi
 if command -v semgrep >/dev/null 2>&1 && [ -d semgrep-rules ]; then
   # Exclude the rule files themselves — their own descriptive text contains the pattern examples
   # they detect, which otherwise self-trips the generic-language rules.
-  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard . \
-    || { echo "✗ semgrep found a high-risk pattern — see above. Do not push until resolved."; exit 1; }
+  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard . || {
+    echo "✗ semgrep found a high-risk pattern — see the file/line above.";
+    confirm_override || { echo "Do not push until resolved."; exit 1; }
+  }
 elif ! command -v semgrep >/dev/null 2>&1; then
   echo "⚠ semgrep not installed — skipping static analysis (brew install semgrep)"
 fi
