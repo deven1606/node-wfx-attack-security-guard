@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # repo-guard installer. Copy this whole folder into a project, then run:
-#     ./repo-guard/install.sh [--target /path/to/project] [--remove-folder]
+#     ./node-wfx-attack-security-guard/install.sh [--target /path/to/project] [--keep-folder]
 # It distributes the kit into the project (scripts/, .githooks/, .github/), enables the git hooks,
 # and scans. Re-running UPDATES an existing install (changed files get a .bak; dependabot.yml is
-# create-only so your edits are never overwritten). Nothing is ever deleted from your project
-# except, with --remove-folder, this repo-guard folder itself.
+# create-only so your edits are never overwritten). After a successful install this folder removes
+# itself from the project (--keep-folder to keep it). Nothing else is deleted. A copy that lives
+# outside the target project is never removed.
 set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SRC="$HERE/template"
-T=""; RM=0
+T=""; KEEP=0
 while [ $# -gt 0 ]; do case "$1" in
   --target) T="${2:?}"; shift 2;;
-  --remove-folder) RM=1; shift;;
-  -h|--help) sed -n '2,7p' "$0"; exit 0;;
+  --keep-folder) KEEP=1; shift;;
+  --remove-folder) shift;;  # now the default; still accepted
+  -h|--help) sed -n '2,8p' "$0"; exit 0;;
   *) echo "unknown option: $1" >&2; exit 2;; esac; done
 [ -d "$SRC" ] || { echo "✗ template/ not found next to install.sh"; exit 1; }
 # Default target: the project that contains this folder.
@@ -34,7 +36,9 @@ done < <(cd "$SRC" && find . -type f ! -name .DS_Store | sed 's|^\./||' | sort)
 
 git -C "$T" config core.hooksPath .githooks
 echo "✓ $T: $new new, $upd updated, $same unchanged. Git hooks enabled."
+if [ "$KEEP" = 0 ]; then
+  case "$HERE" in "$T"/*) cd "$T"; rm -rf "$HERE"; echo "🗑  removed installer folder $HERE";; esac
+fi
 echo "▶ Scanning…"
 (cd "$T" && ./scripts/security/guard.sh) || echo "⚠ Guard found issues in this project (see above). Nothing was deleted."
-if [ "$RM" = 1 ]; then rm -rf "$HERE" && echo "🗑  removed $HERE"; fi
-echo "Next: commit the new files; enable branch protection (see repo-guard/README.md)."
+echo "Next: commit the new files; enable branch protection (see policies/branch-protection.md)."

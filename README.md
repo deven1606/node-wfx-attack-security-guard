@@ -1,13 +1,14 @@
-# security-checks
+# node-wfx-attack-security-guard
 
 Protection kit for any Node/Next.js repo. **Copy this folder into a project and run one command:**
 
-    cp -R /Users/rpadev/Official/node/security-checks  /path/to/project/
-    cd /path/to/project && ./security-checks/install.sh
+    cp -R /Users/rpadev/Official/node/node-wfx-attack-security-guard  /path/to/project/
+    cd /path/to/project && ./node-wfx-attack-security-guard/install.sh
 
 It distributes the files to where they are needed (`scripts/`, `.githooks/`, `.github/`), turns on the git hooks,
-and scans. Re-run it any time to update. Add `--remove-folder` to delete the copied `security-checks/` folder afterwards
-(the installed files do not need it). `--target /path` installs into a different repo.
+and scans. Once installed, the copied `node-wfx-attack-security-guard/` folder removes itself from the project (the installed files
+do not need it); add `--keep-folder` to keep it. To update, copy the folder in and run it again.
+`--target /path` installs into a different repo and leaves this folder where it is.
 
 ## What it does
 - **guard.sh** (runs first, before any npm code): fails on obfuscated/minified code, whitespace-padded hidden code,
@@ -46,7 +47,7 @@ they skip pre-commit, commit-msg, pre-push and pre-merge-commit. **No hook can r
 and still see it — the hook being skipped is the whole mechanism**, true of every hook framework, not just this.
 `post-commit` is the exception: git has no bypass flag for it, so it always runs, and on failure it immediately
 **undoes the commit** (`git reset --soft HEAD~1`) — nothing is lost, your changes stay staged exactly as they
-were. So a commit that fails security-checks exists for a fraction of a second and then doesn't, instead of silently
+were. So a commit that fails the security checks exists for a fraction of a second and then doesn't, instead of silently
 being left in history. (`post-merge` still only warns, since a merge can carry several legitimate commits
 alongside a bad file — that one needs a human to review before deciding, via `git reset --hard ORIG_HEAD`.)
 This still cannot stop a *push* of a commit that's already standing (`pre-push` is skippable the same way), or
@@ -68,9 +69,10 @@ This is defence in depth, not a guarantee. Heuristics can miss clever payloads a
 your machine (editor extensions, other tools/scripts run in the folder) and rotate any secrets.
 
 ## One-file install / update (recommended)
-    cd /Users/rpadev/Official/node/security-checks && ./build.sh        # only after editing template/
+    cd /Users/rpadev/Official/node/node-wfx-attack-security-guard && ./build.sh        # only after editing template/
     ./dist/repo-guard-setup.sh /path/to/any/repo
 The generated `dist/repo-guard-setup.sh` embeds the whole kit — copy that single file anywhere. Running it again
 **updates** an existing install (changed files get a `.bak`; `dependabot.yml` is create-only so your
-edits are never overwritten). Optional shell alias: `alias security-checks='/Users/rpadev/Official/node/security-checks/dist/repo-guard-setup.sh'`.
+edits are never overwritten). A copy of the file placed inside the target repo deletes itself after installing
+(`--keep` to keep it). Optional shell alias: `alias node-wfx-attack-security-guard='/Users/rpadev/Official/node/node-wfx-attack-security-guard/dist/repo-guard-setup.sh'`.
 Deliberately not `curl | sh`: the guard itself flags that pattern.

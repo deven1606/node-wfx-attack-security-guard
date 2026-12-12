@@ -19,7 +19,7 @@ fi
 if command -v semgrep >/dev/null 2>&1 && [ -d semgrep-rules ]; then
   # Exclude the rule files themselves — their own descriptive text contains the pattern examples
   # they detect, which otherwise self-trips the generic-language rules.
-  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude security-checks . \
+  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard . \
     || { echo "✗ semgrep found a high-risk pattern — see above. Do not push until resolved."; exit 1; }
 elif ! command -v semgrep >/dev/null 2>&1; then
   echo "⚠ semgrep not installed — skipping static analysis (brew install semgrep)"

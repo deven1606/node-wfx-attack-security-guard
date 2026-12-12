@@ -47,7 +47,7 @@ fi
 # CONTAIN the attack's pattern text (as regexes/docs), which otherwise self-trips check 3b below.
 files() {
   git ls-files -co --exclude-standard 2>/dev/null \
-  | grep -vE '(^|/)(node_modules|\.next|dist|build|public|vendor)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$|^(repo-guard/)?(semgrep-rules|gitleaks)/' \
+  | grep -vE '(^|/)(node_modules|\.next|dist|build|public|vendor)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/' \
   | while read -r f; do [ -f "$f" ] && echo "$f"; done
 }
 

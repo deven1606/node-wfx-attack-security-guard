@@ -2,10 +2,13 @@
 # repo-guard-setup.sh — one-file installer/updater. Run inside (or point at) any git repo:
 #   ./repo-guard-setup.sh                      # install/update in current repo
 #   ./repo-guard-setup.sh /path/to/repo
+#   ./repo-guard-setup.sh --keep               # do not delete this script afterwards
+# A copy of this script placed inside the target repo deletes itself once installed.
 # Safe to re-run: unchanged files are skipped; changed files are updated with a .bak of yours.
 set -euo pipefail
-T=""
-while [ $# -gt 0 ]; do case "$1" in -h|--help) sed -n '2,6p' "$0"; exit 0;; *) T="$1"; shift;; esac; done
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+T=""; KEEP=0
+while [ $# -gt 0 ]; do case "$1" in -h|--help) sed -n '2,8p' "$0"; exit 0;; --keep) KEEP=1; shift;; *) T="$1"; shift;; esac; done
 T="${T:-$PWD}"
 git -C "$T" rev-parse --show-toplevel >/dev/null 2>&1 || { echo "✗ $T is not a git repo"; exit 1; }
 T="$(git -C "$T" rev-parse --show-toplevel)"
@@ -110,7 +113,7 @@ jobs:
       - name: Static analysis
         run: |
           pipx run semgrep==1.187.0 scan --config semgrep-rules --metrics=off --error \
-            --exclude semgrep-rules --exclude gitleaks --exclude security-checks .
+            --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard .
   validate:
     needs: guard
     runs-on: ubuntu-latest
@@ -367,7 +370,7 @@ fi
 # CONTAIN the attack's pattern text (as regexes/docs), which otherwise self-trips check 3b below.
 files() {
   git ls-files -co --exclude-standard 2>/dev/null \
-  | grep -vE '(^|/)(node_modules|\.next|dist|build|public|vendor)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$|^(repo-guard/)?(semgrep-rules|gitleaks)/' \
+  | grep -vE '(^|/)(node_modules|\.next|dist|build|public|vendor)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/' \
   | while read -r f; do [ -f "$f" ] && echo "$f"; done
 }
 
@@ -484,7 +487,7 @@ cd "$(git rev-parse --show-toplevel)"
 ROOT="$PWD"
 ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
 # Never purge the guard's own files or lockfiles/binaries/vendored dirs.
-SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean)\.sh$|^\.githooks/|^(repo-guard/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
+SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean)\.sh$|^\.githooks/|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
 
 yes=0
 case "$mode" in
@@ -567,7 +570,7 @@ fi
 if command -v semgrep >/dev/null 2>&1 && [ -d semgrep-rules ]; then
   # Exclude the rule files themselves — their own descriptive text contains the pattern examples
   # they detect, which otherwise self-trips the generic-language rules.
-  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude security-checks . \
+  semgrep --config semgrep-rules --metrics=off --error --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard . \
     || { echo "✗ semgrep found a high-risk pattern — see above. Do not push until resolved."; exit 1; }
 elif ! command -v semgrep >/dev/null 2>&1; then
   echo "⚠ semgrep not installed — skipping static analysis (brew install semgrep)"
@@ -695,6 +698,10 @@ rules:
 RG_EOF_17
 git -C "$T" config core.hooksPath .githooks
 echo "✓ $new new, $upd updated, $same unchanged. Git hooks enabled (core.hooksPath=.githooks)."
+# Remove this installer from the project. The kit's own source repo (it has build.sh + template/) keeps it.
+if [ "$KEEP" = 0 ] && ! { [ -f "$T/build.sh" ] && [ -d "$T/template" ]; }; then
+  case "$SELF" in "$T"/*) rm -f "$SELF"; echo "🗑  removed installer $SELF";; esac
+fi
 echo "▶ Scanning…"
 (cd "$T" && ./scripts/security/guard.sh) || echo "⚠ Guard found issues in this repo (see above). Nothing was deleted."
-echo "Next: commit the new files; enable branch protection (see README)."
+echo "Next: commit the new files; enable branch protection (see policies/branch-protection.md)."

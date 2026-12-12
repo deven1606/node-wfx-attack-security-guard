@@ -25,7 +25,7 @@ jobs:
       - name: Static analysis
         run: |
           pipx run semgrep==1.187.0 scan --config semgrep-rules --metrics=off --error \
-            --exclude semgrep-rules --exclude gitleaks --exclude security-checks .
+            --exclude semgrep-rules --exclude gitleaks --exclude node-wfx-attack-security-guard .
   validate:
     needs: guard
     runs-on: ubuntu-latest
