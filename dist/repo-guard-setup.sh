@@ -3,52 +3,67 @@
 #   ./repo-guard-setup.sh                      # install/update in current repo
 #   ./repo-guard-setup.sh /path/to/repo
 #   ./repo-guard-setup.sh --keep               # do not delete this script afterwards
+#   ./repo-guard-setup.sh --replace-hooks      # install even if the repo already uses other hooks
 # A copy of this script placed inside the target repo deletes itself once installed.
-# Safe to re-run: old kit files are removed first, then reinstalled fresh.
+# Safe to re-run: replaced files are backed up to .git/guard-backup/, other files are left alone.
 set -euo pipefail
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
-T=""; KEEP=0
-while [ $# -gt 0 ]; do case "$1" in -h|--help) sed -n '2,8p' "$0"; exit 0;; --keep) KEEP=1; shift;; *) T="$1"; shift;; esac; done
+T=""; KEEP=0; FORCE=0
+while [ $# -gt 0 ]; do case "$1" in -h|--help) sed -n '2,9p' "$0"; exit 0;; --keep) KEEP=1; shift;; --replace-hooks) FORCE=1; shift;; *) T="$1"; shift;; esac; done
 T="${T:-$PWD}"
 git -C "$T" rev-parse --show-toplevel >/dev/null 2>&1 || { echo "✗ $T is not a git repo"; exit 1; }
 T="$(git -C "$T" rev-parse --show-toplevel)"
 new=0; same=0
 put() {  # put <relpath> <mode>; content on stdin
   local rel="$1" mode="$2" keep="${3:-}" tmp; tmp="$(mktemp)"; cat > "$tmp"
-  if [ -n "$keep" ] && [ -e "$T/$rel" ]; then same=$((same+1)); rm -f "$tmp"; return; fi  # user-owned: never overwrite
+  if [ -n "$keep" ] && [ -e "$T/$rel" ]; then same=$((same+1)); rm -f "${tmp:?}"; return; fi  # user-owned: never overwrite
   mkdir -p "$T/$(dirname "$rel")"
-  rm -f "$T/$rel"; new=$((new+1)); echo "  + $rel"
+  if [ -f "$T/$rel" ] && ! cmp -s "$tmp" "$T/$rel"; then save "$rel"; fi
+  rm -f "${T:?}/${rel:?}"; new=$((new+1)); echo "  + $rel"
   mv "$tmp" "$T/$rel"; chmod "$mode" "$T/$rel"
 }
 echo "▶ repo-guard → $T"
-# Clean reinstall: remove previously installed kit files first.
-for dir in scripts/security .githooks semgrep-rules gitleaks; do
-  [ -d "$T/$dir" ] && { rm -rf "$T/$dir"; echo "  - removed old $dir/"; }
-done
+# Refuse to silently disable hooks the project already uses (Husky, .git/hooks, own .githooks).
+if [ "$FORCE" = 0 ]; then
+  why=""
+  hp="$(git -C "$T" config core.hooksPath || true)"
+  [ -n "$hp" ] && [ "$hp" != ".githooks" ] && why="core.hooksPath is '$hp'"
+  gd="$(cd "$T" && cd "$(git rev-parse --git-common-dir)" && pwd)"
+  if [ -z "$hp" ] && [ -n "$(find "$gd/hooks" -type f ! -name '*.sample' 2>/dev/null)" ]; then why="there are hooks in .git/hooks"; fi
+  for h in pre-commit pre-push pre-merge-commit post-merge post-commit; do
+    [ -f "$T/.githooks/$h" ] && ! grep -q 'scripts/security/' "$T/.githooks/$h" && why=".githooks/$h is your own hook"
+  done
+  if [ -n "$why" ]; then
+    echo "✗ $why. Installing would stop your existing hooks from running; nothing was changed." >&2
+    echo "  Re-run with --replace-hooks to install anyway, then move what you need into .githooks." >&2
+    exit 1
+  fi
+fi
+backup="$(git -C "$T" rev-parse --absolute-git-dir)/guard-backup/$(date +%Y%m%d-%H%M%S)-$$"
+save() {  # save <relpath>: keep a copy of a file that is about to be replaced
+  mkdir -p "$backup/$(dirname "$1")"; cp "$T/$1" "$backup/$1"; echo "  ~ backed up $1 to $backup"
+}
 put '.githooks/post-commit' 755  <<'RG_EOF_1'
 #!/usr/bin/env bash
-# AFTER every commit — including one made with `git commit --no-verify`, which skips pre-commit.
-# Git has no hook that runs BEFORE a commit exists that --no-verify doesn't also skip, so a bad
-# commit can never be refused outright — that is true of every hook framework, not just this one.
-# Instead: the moment it lands, this immediately UNDOES it (git reset --soft), so it never sticks.
-# Nothing is lost — your changes stay staged exactly as they were, ready to fix and re-commit.
-# Opt out (warn only, old behavior): GUARD_AUTOUNDO=0
+# AFTER every commit, including `git commit --no-verify`, which skips pre-commit.
+# Checks only what this commit changed. If it fails, moves the branch back to where it was before
+# the commit (also correct for --amend). Your changes stay staged.
+# Opt out (warn only): GUARD_AUTOUNDO=0
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
-if ! ./scripts/security/guard.sh; then
-  sha="$(git log -1 --format=%h)"
-  echo "" >&2
-  echo "🚨 Commit $sha failed repo-guard (likely made with --no-verify, which skips pre-commit)." >&2
-  if [ "${GUARD_AUTOUNDO:-1}" = "0" ]; then
-    echo "   GUARD_AUTOUNDO=0 — not undoing automatically. Do NOT push this commit until fixed." >&2
-  elif git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
-    git reset --soft HEAD~1
-    echo "   ↩ Commit undone automatically (git reset --soft HEAD~1). Nothing is lost — your" >&2
-    echo "     changes are staged exactly as they were. Fix the files above, then re-commit." >&2
-  else
-    echo "   This is the repo's first commit, so it can't be auto-undone (no parent to reset to)." >&2
-    echo "   Fix the files above, then: git commit --amend" >&2
-  fi
+./scripts/security/guard.sh --commit && exit 0
+
+sha="$(git log -1 --format=%h)"
+gitdir="$(git rev-parse --git-dir)"
+echo "" >&2
+echo "🚨 Commit $sha failed repo-guard (likely made with --no-verify, which skips pre-commit)." >&2
+if [ "${GUARD_AUTOUNDO:-1}" = "0" ] || [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ] \
+  || git rev-parse -q --verify HEAD^2 >/dev/null || ! git rev-parse -q --verify 'HEAD@{1}' >/dev/null; then
+  echo "   Not undone automatically (merge, rebase, first commit or GUARD_AUTOUNDO=0)." >&2
+  echo "   Do NOT push it until fixed." >&2
+else
+  git reset -q --soft 'HEAD@{1}'
+  echo "   ↩ Commit undone. Your changes are still staged. Fix the files above, then commit again." >&2
 fi
 exit 0
 RG_EOF_1
@@ -64,7 +79,10 @@ fi
 RG_EOF_2
 put '.githooks/pre-commit' 755  <<'RG_EOF_3'
 #!/usr/bin/env bash
-exec "$(git rev-parse --show-toplevel)/scripts/security/guard.sh"
+# Check the working tree, then exactly what is staged (the two can differ).
+guard="$(git rev-parse --show-toplevel)/scripts/security/guard.sh"
+"$guard" || exit 1
+exec "$guard" --staged
 RG_EOF_3
 put '.githooks/pre-merge-commit' 755  <<'RG_EOF_4'
 #!/usr/bin/env bash
@@ -75,7 +93,24 @@ exec "$root/scripts/security/guard.sh"
 RG_EOF_4
 put '.githooks/pre-push' 755  <<'RG_EOF_5'
 #!/usr/bin/env bash
-exec "$(git rev-parse --show-toplevel)/scripts/security/validate.sh"
+# First check every commit about to leave this machine (credentials, key files, bad code),
+# then run the full validation. Git passes the refs being pushed on stdin.
+root="$(git rev-parse --show-toplevel)"
+while read -r _ local_sha _ remote_sha; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # deleting a branch
+  if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    commits="$(git rev-list "$remote_sha..$local_sha")"
+  else
+    commits="$(git rev-list "$local_sha" --not --remotes)"
+  fi
+  for c in $commits; do
+    if ! "$root/scripts/security/guard.sh" --commit "$c"; then
+      echo "✗ push blocked: fix commit $(git log -1 --format='%h %s' "$c")" >&2
+      exit 1
+    fi
+  done
+done
+exec "$root/scripts/security/validate.sh"
 RG_EOF_5
 put '.github/dependabot.yml' 644 keep <<'RG_EOF_6'
 version: 2
@@ -146,8 +181,7 @@ put 'gitleaks/.gitleaks.toml' 644  <<'RG_EOF_8'
 #
 # KNOWN GAP (do not rely on this file alone): gitleaks scans committed file content and commit
 # history. It does NOT scan `.git/config` — so a token embedded in a remote URL
-# (`https://<token>@github.com/...`) is invisible to it. That exact issue was found in this
-# incident by plain `git remote -v`, not by any scanner. Check remotes separately:
+# (`https://<token>@github.com/...`) is invisible to it. Check remotes separately:
 #   git remote -v | grep -E '://[^@/]+@'
 [extend]
 useDefault = true
@@ -158,6 +192,12 @@ id = "credential-in-url"
 description = "Password or token embedded in a URL"
 regex = '''(?i)\b(?:https?|git|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?|smtps?)://[^\s/:@'"<>$]*:([^\s/@'"<>${}]{8,})@'''
 secretGroup = 1
+
+# In a .env file, an empty value (API_KEY=) makes the generic rule pick up the next line's variable
+# name as the "secret". Ignore a match that is only a name followed by nothing.
+[[allowlists]]
+description = "Empty env value followed by the next variable name"
+regexes = ['''^[A-Z][A-Z0-9_]*=(""|'')?$''']
 
 # To allowlist a confirmed-safe match later (gitleaks rejects an empty allowlist), uncomment and
 # fill in at least one of commits/paths/regexes/stopwords — never add a real credential here:
@@ -245,12 +285,10 @@ RG_EOF_10
 put 'policies/incident-response.md' 644  <<'RG_EOF_11'
 # Incident Response Plan
 
-Based on a real incident in this repo: an obfuscated JavaScript payload (javascript-obfuscator
-output — hex-string array, self-defending push/shift rotation, XOR/TextDecoder-based decode,
-`(global, require)` IIFE patching the module system) was repeatedly committed under extensionless
-filenames (`init`, then renamed `test`) and wired to run automatically via `node init && ` prefixed
-onto `package.json`'s `dev`/`build`/`start` scripts. A GitHub personal access token was also found
-embedded in plaintext in the git remote URL.
+Written for this kind of attack: an obfuscated JavaScript payload (hex-string array, self-defending
+push/shift rotation, XOR/TextDecoder decode, `(global, require)` IIFE patching the module system),
+committed under an extensionless filename and run by a `node <file> && ` prefix on `package.json`
+scripts.
 
 ## If repo-guard (or anything else) flags a suspicious file
 
@@ -325,14 +363,47 @@ RG_EOF_12
 put 'scripts/security/guard.sh' 755  <<'RG_EOF_13'
 #!/usr/bin/env bash
 # repo-guard: blocks hidden/obfuscated code and risky npm hooks. No dependencies.
-# Usage: scripts/security/guard.sh   (exit 1 on any finding)
+# Usage: scripts/security/guard.sh            scan the working tree (exit 1 on any finding)
+#        scripts/security/guard.sh --staged   scan what is staged, as it will be committed
+#        scripts/security/guard.sh --commit [rev]   scan the files changed by a commit (default HEAD)
+# --staged and --commit also refuse credentials and key/backup files. A line containing
+# "guard:allow" is exempt, for confirmed fake values.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel 2>/dev/null || dirname "$0"/../..)"
-ROOT="$PWD"
+SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+cd "$(git rev-parse --show-toplevel 2>/dev/null || echo "$(dirname "$0")/../..")"
+ROOT="${GUARD_SHOW_ROOT:-$PWD}"   # path shown in messages
+
+# The files on disk can differ from what is staged or committed, so --staged/--commit copy that
+# exact content into a throwaway repo and run the content checks on it.
+case "${1:-}" in
+  --staged|--commit)
+    snap="$(mktemp -d)" || exit 1
+    trap 'rm -rf "${snap:?}"' EXIT
+    at="${2:-HEAD}"
+    if [ "$1" = "--staged" ]; then
+      rev=""; list() { git diff --cached --name-only -z --diff-filter=ACMRT; }
+    elif git rev-parse -q --verify "$at^1" >/dev/null; then
+      rev="$at"; list() { git diff --name-only -z --diff-filter=ACMRT "$at^1" "$at"; }
+    else
+      rev="$at"; list() { git diff-tree --root -r --no-commit-id --name-only -z "$at"; }
+    fi
+    while IFS= read -r -d '' f; do
+      mkdir -p "$snap/$(dirname "$f")"
+      git show "$rev:$f" > "$snap/$f" 2>/dev/null || true   # submodules have no content
+    done < <(list)
+    (
+      unset $(git rev-parse --local-env-vars)   # hooks export GIT_DIR/GIT_INDEX_FILE
+      cd "$snap" && git init -q && git add -A -f . \
+        && GUARD_CONTENT_ONLY=1 GUARD_ASK_REMOVE=0 GUARD_SHOW_ROOT="$ROOT" "$SELF"
+    )
+    exit $?
+    ;;
+esac
 
 bad=0
 flag() { echo "✗ $1" >&2; bad=1; }
 
+if [ -z "${GUARD_CONTENT_ONLY:-}" ]; then   # repo/clone settings, not file content
 # -1. Credentials embedded in a git remote URL (https://<token>@host/...). This is invisible to
 # gitleaks and most scanners — they scan commit content, not .git/config — so it needs its own
 # check. Never print the credential itself, even redacted-looking: only the remote name and host.
@@ -365,6 +436,8 @@ fi
 if [ -z "${GITHUB_ACTIONS:-}" ]; then
   hp="$(git config core.hooksPath 2>/dev/null || true)"
   [ "$hp" = ".githooks" ] || flag "git config core.hooksPath is '${hp:-<unset>}', not '.githooks' — local git hooks will NOT run until you fix it: git config core.hooksPath .githooks"
+fi
+
 fi
 
 # Files to scan: tracked + untracked (not ignored), text-ish only, no lockfiles/vendored.
@@ -401,72 +474,117 @@ while read -r f; do
   [ "$hits" -ge 3 ] && flag "$ROOT/$f: matches known obfuscator-payload shape (hex-array decoder + XOR/TextDecoder + global-patching IIFE) — $hits/6 markers"
 done < <(files)
 
+# 3c. Build output, public/ and *.min.js are skipped above because minified code trips the other
+# checks. Still catch the obfuscator payload there: require its rotation loop plus two more markers.
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  grep -qE "\['push'\]\([A-Za-z_$][A-Za-z0-9_$]*\['shift'\]\(\)\)" "$f" || continue
+  hits=1
+  grep -qE 'new TextDecoder\(\)' "$f" && hits=$((hits+1))
+  grep -qE 'new Uint8Array\(' "$f" && hits=$((hits+1))
+  grep -qE '\(global,\s*(require|module|exports)' "$f" && hits=$((hits+1))
+  grep -qE 'typeof module' "$f" && hits=$((hits+1))
+  [ "$hits" -ge 3 ] && flag "$ROOT/$f: matches known obfuscator-payload shape"
+done < <(git ls-files -co --exclude-standard 2>/dev/null \
+  | grep -E '(^|/)(dist|build|public|vendor)/|\.min\.js$' | grep -vE '(^|/)(node_modules|\.next)/|^(node-wfx-attack-security-guard/)?dist/repo-guard-setup\.sh$')
+
 # 4. Unknown extensionless/executable-looking files in repo root.
 ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
-for f in $(git ls-files -co --exclude-standard | grep -v / ); do
+while IFS= read -r f; do
   [ -f "$f" ] || continue
   case "$f" in *.*|.*) continue;; esac
   echo "$f" | grep -qE "^($ALLOW)$" || flag "$ROOT/$f: unexpected extensionless file in repo root"
-done
+done < <(git ls-files -co --exclude-standard | grep -v /)
 
-# 5. package.json checks.
-if [ -f package.json ]; then
-  grep -nE '"(preinstall|install|postinstall|prepare|prepublish)"[[:space:]]*:' package.json >/dev/null \
-    && flag "$ROOT/package.json: install lifecycle script present"
-  grep -nE '"(dev|build|start|test|lint)"[[:space:]]*:[^,]*node[[:space:]]+[^-"[:space:]][^"]*&&' package.json >/dev/null \
-    && flag "$ROOT/package.json: dev/build/start/test/lint runs an extra 'node <file> &&' step first"
-  grep -nE '"[^"]+"[[:space:]]*:[[:space:]]*"(git\+|git://|github:|https?://)' package.json >/dev/null \
-    && flag "$ROOT/package.json: dependency installed from git/URL instead of the registry"
-  grep -nE 'curl|wget|base64|\| *(sh|bash)' package.json >/dev/null \
-    && flag "$ROOT/package.json: scripts use curl/wget/base64/pipe-to-shell"
-fi
+# 5. package.json checks, including the ones in sub-folders (monorepos).
+while IFS= read -r p; do
+  [ -f "$p" ] || continue
+  grep -nE '"(preinstall|install|postinstall|prepare|prepublish)"[[:space:]]*:' "$p" >/dev/null \
+    && flag "$ROOT/$p: install lifecycle script present"
+  grep -nE '"(dev|build|start|test|lint)"[[:space:]]*:[[:space:]]*"([^"]*[^A-Za-z0-9_."-])?(node|sh|bash)[[:space:]]+[^-"[:space:]][^";&|]*(&&|;)' "$p" >/dev/null \
+    && flag "$ROOT/$p: dev/build/start/test/lint runs an extra 'node <file>' step first"
+  grep -nE '"(dev|build|start|test|lint)"[[:space:]]*:[[:space:]]*"[^"]*node[[:space:]][^"]*(-r|--require|--import)[[:space:]=]+\.' "$p" >/dev/null \
+    && flag "$ROOT/$p: dev/build/start/test/lint preloads a local file into node"
+  grep -nE '"[^"]+"[[:space:]]*:[[:space:]]*"(git\+|git://|github:|https?://)' "$p" \
+    | grep -vE '"(homepage|url|web|repository|bugs|funding)"[[:space:]]*:' >/dev/null \
+    && flag "$ROOT/$p: dependency installed from git/URL instead of the registry"
+  grep -nE '"[^"]+"[[:space:]]*:[[:space:]]*"[^"]*((curl|wget|base64)[[:space:]]|\|[[:space:]]*(sh|bash)([^A-Za-z]|"))' "$p" >/dev/null \
+    && flag "$ROOT/$p: scripts use curl/wget/base64/pipe-to-shell"
+done < <(git ls-files -co --exclude-standard 2>/dev/null | grep -E '(^|/)package\.json$' | grep -vE '(^|/)(node_modules|\.next)/')
 
 # 6. CI/hook files must not download-and-run.
-for f in $(git ls-files -co --exclude-standard .github .githooks 2>/dev/null); do
+while IFS= read -r f; do
   [ -f "$f" ] || continue
   grep -nE 'curl[^|]*\|[[:space:]]*(sh|bash)|wget[^|]*\|[[:space:]]*(sh|bash)|base64[[:space:]]+(-d|--decode)' "$f" >/dev/null \
     && flag "$ROOT/$f: downloads and executes remote code"
-done
+done < <(git ls-files -co --exclude-standard .github .githooks 2>/dev/null)
 
 # 7. Traces of this malware family: propagation scripts, and .gitignore entries added to hide them.
-for f in $(git ls-files -co 2>/dev/null | grep -E '(^|/)(config|temp_auto_push)\.bat$'); do
+while IFS= read -r f; do
   flag "$ROOT/$f: known malware propagation script"
-done
+done < <(git ls-files -co 2>/dev/null | grep -E '(^|/)(config|temp_auto_push)\.bat$')
 [ -f .gitignore ] && tr -d '\r' < .gitignore | grep -qxE '(config|temp_auto_push)\.bat' \
   && flag "$ROOT/.gitignore: hides config.bat / temp_auto_push.bat (this infects the machine that committed it)"
 
 # 8. Environment files must never be committed or staged (.env.example is the only exception).
-for f in $(git ls-files 2>/dev/null | grep -E '(^|/)\.env(\.[^/]+)?$' | grep -vE '\.(example|sample|template)$'); do
+while IFS= read -r f; do
   flag "$ROOT/$f: env file is tracked by git — run: git rm --cached $f (then rotate its secrets)"
-done
+done < <(git ls-files 2>/dev/null | grep -E '(^|/)\.env(\.[^/]+)?$' | grep -vE '\.(example|sample|template)$')
 
 # 9. Files that look like fonts/images but contain code, and editor tasks that run on folder open.
-for f in $(git ls-files -co --exclude-standard 2>/dev/null | grep -iE '\.(woff2?|ttf|otf|eot|png|jpe?g|ico)$'); do
+while IFS= read -r f; do
   [ -f "$f" ] || continue
   grep -aqE 'createRequire|child_process|_0x[0-9a-f]{4,}|global\[.{1,12}\][[:space:]]*=' "$f" \
     && flag "$ROOT/$f: binary-named file contains JavaScript"
-done
+done < <(git ls-files -co --exclude-standard 2>/dev/null | grep -iE '\.(woff2?|ttf|otf|eot|png|jpe?g|ico)$')
 [ -f .vscode/tasks.json ] && grep -qE '"runOn"[[:space:]]*:[[:space:]]*"folderOpen"' .vscode/tasks.json \
   && flag "$ROOT/.vscode/tasks.json: task runs automatically when the folder is opened"
 
+# 10. Credentials, and files that usually hold them, in what is being committed or pushed. Only the
+# changed files are checked, so an old value elsewhere does not block every commit. Values are never
+# printed. Pattern matching catches common shapes only; gitleaks is the fuller scan.
+if [ -n "${GUARD_CONTENT_ONLY:-}" ]; then
+  name='(SECRET|PASSWORD|PASSWD|API_?KEY|TOKEN|PRIVATE_KEY|ACCESS_KEY|ENCRYPTION_KEY)[A-Z0-9_]*'
+  secrets="AKIA[0-9A-Z]{16}"
+  secrets="$secrets|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+  secrets="$secrets|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,}|xox[baprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}"
+  secrets="$secrets|(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{15,}"
+  secrets="$secrets|$name[\"']?[[:space:]]*[:=][[:space:]]*[\"'][^\"' \$<{]{16,}[\"']"
+  secrets="$secrets|^(export )?[A-Z0-9_]*$name=[A-Za-z0-9+/_=-]{32,}[[:space:]]*$"
+  secrets="$secrets|(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqp|https?)://[^/:@[:space:]\"'<>$]+:[^/@[:space:]\"'<>$\{]{8,}@"
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.pem|*.key|*.p12|*.pfx|*.bak|*.backup|*.dump|id_rsa|*/id_rsa|id_ed25519|*/id_ed25519)
+        flag "$ROOT/$f: key or backup file — do not commit it (git rm --cached \"$f\")" ;;
+    esac
+    for n in $(grep -nIE -e "$secrets" "$f" | grep -v 'guard:allow' | cut -d: -f1); do
+      flag "$ROOT/$f:$n: looks like a credential"
+    done
+  done < <(git ls-files | grep -vE '(^|/)node_modules/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|^(semgrep-rules|gitleaks)/')
+fi
+
 if [ "$bad" -ne 0 ]; then
   echo "" >&2; echo "repo-guard FAILED. Review the files above; do not run install/build until resolved." >&2
-  # Offer to remove the suspicious FILE(s) right here — but only when a human is actually at the
-  # keyboard to answer (never in CI, never when stdin/tty isn't available), and only once (a
-  # declined or failed retry still exits 1 below, same as always). Not every finding above is a
-  # removable file (e.g. a credential in the git remote URL, or a package.json script) — only
-  # scripts/security/clean.sh's checks are; if removal doesn't clear everything, the re-scan says so
-  # honestly instead of claiming success. Opt out: GUARD_ASK_REMOVE=0.
-  if [ "${GUARD_ASK_REMOVE:-1}" != "0" ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] && [ -r /dev/tty ]; then
-    printf "Remove the suspicious file(s) now (each is quarantined to .git/guard-quarantine/<time>/ first — never deleted outright)? [y/N] " >&2
-    read -r reply </dev/tty || reply=""
-    case "$reply" in
-      y|Y|yes|YES)
-        "$ROOT/scripts/security/clean.sh" --yes
-        echo "" >&2; echo "Re-scanning…" >&2
-        exec "$0"
-        ;;
-    esac
+  # Offer removal only when a human is at the keyboard and there is something clean.sh can actually
+  # remove. Many findings (.env, package.json, git remote) have to be fixed by hand. The files are
+  # named before asking, because removal covers the whole tree. Opt out: GUARD_ASK_REMOVE=0.
+  if [ "${GUARD_ASK_REMOVE:-1}" != "0" ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] && { : </dev/tty; } 2>/dev/null; then
+    removable="$("$ROOT/scripts/security/purge.sh" --all 2>&1 | grep '^would remove: ')"
+    if [ -n "$removable" ]; then
+      printf '%s\n' "$removable" >&2
+      printf "Remove the file(s) listed above? A copy is kept in .git/guard-quarantine/. [y/N] " >&2
+      read -r reply </dev/tty || reply=""
+      case "$reply" in
+        y|Y|yes|YES)
+          "$ROOT/scripts/security/clean.sh" --yes
+          echo "" >&2; echo "Re-scanning…" >&2
+          GUARD_ASK_REMOVE=0 exec "$SELF"   # ask once only
+          ;;
+      esac
+    else
+      echo "Fix the findings above by hand; there is no file to remove automatically." >&2
+    fi
   fi
   exit 1
 fi
@@ -476,15 +594,16 @@ put 'scripts/security/purge.sh' 755  <<'RG_EOF_14'
 #!/usr/bin/env bash
 # repo-guard purge: removes suspicious files. Every removed file is first copied (non-executable)
 # to .git/guard-quarantine/<timestamp>/ so nothing is lost.
-# Modes:  --index   (pre-merge-commit: files staged by the merge; deletion is staged for a follow-up commit)
-#         --merged  (post-merge: files changed between ORIG_HEAD and HEAD; deletion is left staged)
+# Modes:  --index   (pre-merge-commit: files staged by the merge)
+#         --merged  (post-merge: files changed between ORIG_HEAD and HEAD)
 #         --all     (manual, via scripts/security/clean.sh: the WHOLE working tree, tracked + untracked)
-# --all is a DRY RUN by default (lists only) — pass --yes to actually remove. --index/--merged
-# always remove (that's the point of running automatically from a hook).
-# Disable auto modes with GUARD_PURGE=0.
+# Every mode only LISTS by default. A heuristic can flag legitimate code, so removal is opt-in:
+#   --all --yes     remove (manual)
+#   GUARD_PURGE=1   let the merge hooks remove and stage the deletion
+#   GUARD_PURGE=0   silence the merge hooks
 set -uo pipefail
 mode="${1:---merged}"
-[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-1}" = "0" ] && exit 0
+[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-}" = "0" ] && exit 0
 cd "$(git rev-parse --show-toplevel)"
 ROOT="$PWD"
 ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
@@ -492,6 +611,7 @@ ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGE
 SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean)\.sh$|^\.githooks/|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
 
 yes=0
+[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-}" = "1" ] && yes=1
 case "$mode" in
   --index)  list=$(git diff --cached --name-only --diff-filter=AM HEAD) ;;
   --merged) git rev-parse -q --verify ORIG_HEAD >/dev/null || exit 0
@@ -526,7 +646,7 @@ while IFS= read -r f; do
   echo "$f" | grep -qE "$SKIP" && continue
   r=$(reason "$f"); [ -n "$r" ] || continue
   found=$((found+1))
-  if [ "$mode" = "--all" ] && [ "$yes" -ne 1 ]; then
+  if [ "$yes" -ne 1 ]; then
     echo "would remove: $ROOT/$f — $r" >&2
     continue
   fi
@@ -534,14 +654,17 @@ while IFS= read -r f; do
   if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
     git rm -qf -- "$f"
   else
-    rm -f -- "$f"
+    rm -f -- "${f:?}"
   fi
   echo "🗑  removed $ROOT/$f — $r (copy: $q/$f.txt)" >&2
   removed=$((removed+1))
 done <<< "$list"
 
-if [ "$mode" = "--all" ] && [ "$yes" -ne 1 ]; then
-  [ "$found" -gt 0 ] && echo "" >&2 && echo "$found suspicious file(s) found (dry run — nothing removed). Re-run with --yes to remove them." >&2
+if [ "$yes" -ne 1 ]; then
+  if [ "$found" -gt 0 ]; then
+    echo "" >&2
+    echo "$found suspicious file(s) found. Nothing removed. Review them, then run: scripts/security/clean.sh --yes" >&2
+  fi
   exit 0
 fi
 if [ "$removed" -gt 0 ]; then
@@ -605,17 +728,24 @@ if [ -f package.json ]; then
   if [ -f package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund   # never fall back: a failing ci means the lockfile is wrong
   else npm install --ignore-scripts --no-audit --no-fund; fi
   npm audit --audit-level=high || echo "⚠ npm audit reported issues (not blocking)"
+  # --ignore-scripts also skips Prisma's client generation, so do that one step explicitly.
+  if [ -x node_modules/.bin/prisma ]; then
+    while IFS= read -r schema; do
+      npx --no-install prisma generate --schema "$schema"
+    done < <(git ls-files -co --exclude-standard | grep -E '(^|/)schema\.prisma$')
+  fi
+  # Build before type check and tests: in workspaces, packages import each other's build output.
+  npm run --if-present build
   npx --no-install tsc --noEmit 2>/dev/null || { [ -f tsconfig.json ] && { echo "✗ type check failed"; exit 1; } || true; }
   npm run --if-present lint
   npm run --if-present test
-  npm run --if-present build
 fi
 echo "✓ validate: all checks passed"
 RG_EOF_15
 put 'semgrep-rules/malicious-patterns.yml' 644  <<'RG_EOF_16'
 # General-purpose dangerous-construct rules (AST-aware, JS/TS), complementing obfuscation-detection.yml.
 # These catch legitimate-looking but risky code that an obfuscation-shape check wouldn't — and are not
-# specific to this incident's payload.
+# specific to one payload.
 rules:
   - id: js-eval-use
     languages: [js, ts]
@@ -670,10 +800,10 @@ rules:
         - "*.md"
 RG_EOF_16
 put 'semgrep-rules/obfuscation-detection.yml' 644  <<'RG_EOF_17'
-# Semgrep rules targeting the SHAPE of the obfuscated payload found in this incident (javascript-
+# Semgrep rules targeting the SHAPE of the obfuscated payload used in supply-chain attacks (javascript-
 # obfuscator-style output), not instance-specific identifier names (those are randomized per build).
-# `languages: [generic]` makes these apply to ANY file regardless of extension — the actual
-# malicious sample in this incident had no extension at all, so JS/TS-only rules never saw it.
+# `languages: [generic]` makes these apply to ANY file regardless of extension — the such
+# payloads can have no extension at all, so JS/TS-only rules never saw it.
 # Same signatures as scripts/security/guard.sh's check 3b / scripts/security/purge.sh's reason(), as a second,
 # independent detection path using an industry-standard scanner instead of only bash+grep.
 rules:
@@ -706,7 +836,7 @@ rules:
       seen in malicious payloads that patch `global`/`module` at load time. Treat as high-risk.
     patterns:
       - pattern-regex: \(global,\s*(require|module|exports)
-    # Markdown is prose, not executable code — exclude it so docs that *describe* this incident's
+    # Markdown is prose, not executable code — exclude it so docs that *describe* this
     # payload shape (e.g. policies/incident-response.md) don't self-trip on the literal snippet.
     paths:
       exclude:
@@ -722,10 +852,10 @@ rules:
       - pattern-regex: new TextDecoder\(\)
 RG_EOF_17
 git -C "$T" config core.hooksPath .githooks
-echo "✓ $new files installed (old ones removed first), $same kept. Git hooks enabled (core.hooksPath=.githooks)."
+echo "✓ $new files installed, $same kept. Git hooks enabled (core.hooksPath=.githooks)."
 # Remove this installer from the project. The kit's own source repo (it has build.sh + template/) keeps it.
 if [ "$KEEP" = 0 ] && ! { [ -f "$T/build.sh" ] && [ -d "$T/template" ]; }; then
-  case "$SELF" in "$T"/*) rm -f "$SELF"; echo "🗑  removed installer $SELF";; esac
+  case "$SELF" in "$T"/*) rm -f "${SELF:?}"; echo "🗑  removed installer $SELF";; esac
 fi
 echo "▶ Scanning…"
 (cd "$T" && ./scripts/security/guard.sh) || echo "⚠ Guard found issues in this repo (see above). Nothing was deleted."

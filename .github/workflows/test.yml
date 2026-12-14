@@ -1,0 +1,15 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./test/run.sh
+      - name: Single-file installer is up to date
+        run: ./build.sh && git diff --exit-code dist

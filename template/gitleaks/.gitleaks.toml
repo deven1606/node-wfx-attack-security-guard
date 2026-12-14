@@ -3,8 +3,7 @@
 #
 # KNOWN GAP (do not rely on this file alone): gitleaks scans committed file content and commit
 # history. It does NOT scan `.git/config` — so a token embedded in a remote URL
-# (`https://<token>@github.com/...`) is invisible to it. That exact issue was found in this
-# incident by plain `git remote -v`, not by any scanner. Check remotes separately:
+# (`https://<token>@github.com/...`) is invisible to it. Check remotes separately:
 #   git remote -v | grep -E '://[^@/]+@'
 [extend]
 useDefault = true
@@ -15,6 +14,12 @@ id = "credential-in-url"
 description = "Password or token embedded in a URL"
 regex = '''(?i)\b(?:https?|git|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?|smtps?)://[^\s/:@'"<>$]*:([^\s/@'"<>${}]{8,})@'''
 secretGroup = 1
+
+# In a .env file, an empty value (API_KEY=) makes the generic rule pick up the next line's variable
+# name as the "secret". Ignore a match that is only a name followed by nothing.
+[[allowlists]]
+description = "Empty env value followed by the next variable name"
+regexes = ['''^[A-Z][A-Z0-9_]*=(""|'')?$''']
 
 # To allowlist a confirmed-safe match later (gitleaks rejects an empty allowlist), uncomment and
 # fill in at least one of commits/paths/regexes/stopwords — never add a real credential here:

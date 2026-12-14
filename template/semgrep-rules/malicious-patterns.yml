@@ -1,6 +1,6 @@
 # General-purpose dangerous-construct rules (AST-aware, JS/TS), complementing obfuscation-detection.yml.
 # These catch legitimate-looking but risky code that an obfuscation-shape check wouldn't — and are not
-# specific to this incident's payload.
+# specific to one payload.
 rules:
   - id: js-eval-use
     languages: [js, ts]

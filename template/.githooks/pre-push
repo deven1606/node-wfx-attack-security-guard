@@ -1,2 +1,19 @@
 #!/usr/bin/env bash
-exec "$(git rev-parse --show-toplevel)/scripts/security/validate.sh"
+# First check every commit about to leave this machine (credentials, key files, bad code),
+# then run the full validation. Git passes the refs being pushed on stdin.
+root="$(git rev-parse --show-toplevel)"
+while read -r _ local_sha _ remote_sha; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # deleting a branch
+  if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    commits="$(git rev-list "$remote_sha..$local_sha")"
+  else
+    commits="$(git rev-list "$local_sha" --not --remotes)"
+  fi
+  for c in $commits; do
+    if ! "$root/scripts/security/guard.sh" --commit "$c"; then
+      echo "✗ push blocked: fix commit $(git log -1 --format='%h %s' "$c")" >&2
+      exit 1
+    fi
+  done
+done
+exec "$root/scripts/security/validate.sh"

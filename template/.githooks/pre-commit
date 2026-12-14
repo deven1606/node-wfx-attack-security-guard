@@ -1,2 +1,5 @@
 #!/usr/bin/env bash
-exec "$(git rev-parse --show-toplevel)/scripts/security/guard.sh"
+# Check the working tree, then exactly what is staged (the two can differ).
+guard="$(git rev-parse --show-toplevel)/scripts/security/guard.sh"
+"$guard" || exit 1
+exec "$guard" --staged

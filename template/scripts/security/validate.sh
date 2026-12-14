@@ -52,9 +52,16 @@ if [ -f package.json ]; then
   if [ -f package-lock.json ]; then npm ci --ignore-scripts --no-audit --no-fund   # never fall back: a failing ci means the lockfile is wrong
   else npm install --ignore-scripts --no-audit --no-fund; fi
   npm audit --audit-level=high || echo "⚠ npm audit reported issues (not blocking)"
+  # --ignore-scripts also skips Prisma's client generation, so do that one step explicitly.
+  if [ -x node_modules/.bin/prisma ]; then
+    while IFS= read -r schema; do
+      npx --no-install prisma generate --schema "$schema"
+    done < <(git ls-files -co --exclude-standard | grep -E '(^|/)schema\.prisma$')
+  fi
+  # Build before type check and tests: in workspaces, packages import each other's build output.
+  npm run --if-present build
   npx --no-install tsc --noEmit 2>/dev/null || { [ -f tsconfig.json ] && { echo "✗ type check failed"; exit 1; } || true; }
   npm run --if-present lint
   npm run --if-present test
-  npm run --if-present build
 fi
 echo "✓ validate: all checks passed"

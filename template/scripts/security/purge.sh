@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # repo-guard purge: removes suspicious files. Every removed file is first copied (non-executable)
 # to .git/guard-quarantine/<timestamp>/ so nothing is lost.
-# Modes:  --index   (pre-merge-commit: files staged by the merge; deletion is staged for a follow-up commit)
-#         --merged  (post-merge: files changed between ORIG_HEAD and HEAD; deletion is left staged)
+# Modes:  --index   (pre-merge-commit: files staged by the merge)
+#         --merged  (post-merge: files changed between ORIG_HEAD and HEAD)
 #         --all     (manual, via scripts/security/clean.sh: the WHOLE working tree, tracked + untracked)
-# --all is a DRY RUN by default (lists only) — pass --yes to actually remove. --index/--merged
-# always remove (that's the point of running automatically from a hook).
-# Disable auto modes with GUARD_PURGE=0.
+# Every mode only LISTS by default. A heuristic can flag legitimate code, so removal is opt-in:
+#   --all --yes     remove (manual)
+#   GUARD_PURGE=1   let the merge hooks remove and stage the deletion
+#   GUARD_PURGE=0   silence the merge hooks
 set -uo pipefail
 mode="${1:---merged}"
-[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-1}" = "0" ] && exit 0
+[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-}" = "0" ] && exit 0
 cd "$(git rev-parse --show-toplevel)"
 ROOT="$PWD"
 ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
@@ -17,6 +18,7 @@ ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGE
 SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean)\.sh$|^\.githooks/|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
 
 yes=0
+[ "$mode" != "--all" ] && [ "${GUARD_PURGE:-}" = "1" ] && yes=1
 case "$mode" in
   --index)  list=$(git diff --cached --name-only --diff-filter=AM HEAD) ;;
   --merged) git rev-parse -q --verify ORIG_HEAD >/dev/null || exit 0
@@ -51,7 +53,7 @@ while IFS= read -r f; do
   echo "$f" | grep -qE "$SKIP" && continue
   r=$(reason "$f"); [ -n "$r" ] || continue
   found=$((found+1))
-  if [ "$mode" = "--all" ] && [ "$yes" -ne 1 ]; then
+  if [ "$yes" -ne 1 ]; then
     echo "would remove: $ROOT/$f — $r" >&2
     continue
   fi
@@ -59,14 +61,17 @@ while IFS= read -r f; do
   if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
     git rm -qf -- "$f"
   else
-    rm -f -- "$f"
+    rm -f -- "${f:?}"
   fi
   echo "🗑  removed $ROOT/$f — $r (copy: $q/$f.txt)" >&2
   removed=$((removed+1))
 done <<< "$list"
 
-if [ "$mode" = "--all" ] && [ "$yes" -ne 1 ]; then
-  [ "$found" -gt 0 ] && echo "" >&2 && echo "$found suspicious file(s) found (dry run — nothing removed). Re-run with --yes to remove them." >&2
+if [ "$yes" -ne 1 ]; then
+  if [ "$found" -gt 0 ]; then
+    echo "" >&2
+    echo "$found suspicious file(s) found. Nothing removed. Review them, then run: scripts/security/clean.sh --yes" >&2
+  fi
   exit 0
 fi
 if [ "$removed" -gt 0 ]; then

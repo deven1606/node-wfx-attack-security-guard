@@ -1,11 +1,9 @@
 # Incident Response Plan
 
-Based on a real incident in this repo: an obfuscated JavaScript payload (javascript-obfuscator
-output — hex-string array, self-defending push/shift rotation, XOR/TextDecoder-based decode,
-`(global, require)` IIFE patching the module system) was repeatedly committed under extensionless
-filenames (`init`, then renamed `test`) and wired to run automatically via `node init && ` prefixed
-onto `package.json`'s `dev`/`build`/`start` scripts. A GitHub personal access token was also found
-embedded in plaintext in the git remote URL.
+Written for this kind of attack: an obfuscated JavaScript payload (hex-string array, self-defending
+push/shift rotation, XOR/TextDecoder decode, `(global, require)` IIFE patching the module system),
+committed under an extensionless filename and run by a `node <file> && ` prefix on `package.json`
+scripts.
 
 ## If repo-guard (or anything else) flags a suspicious file
 

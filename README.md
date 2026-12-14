@@ -1,78 +1,104 @@
 # node-wfx-attack-security-guard
 
-Protection kit for any Node/Next.js repo. **Copy this folder into a project and run one command:**
+**Drop-in security guard for Node/Next.js repos:** blocks hidden or obfuscated code and risky npm hooks with git hooks and CI.
 
-    cp -R /Users/rpadev/Official/node/node-wfx-attack-security-guard  /path/to/project/
+## Install
+    git clone https://github.com/deven1606/node-wfx-attack-security-guard
+    ./node-wfx-attack-security-guard/install.sh --target /path/to/your/project
+    cd /path/to/your/project && git status    # review, then commit the new files
+
+**Before you run it:** the installer adds files under `scripts/security/`, `.githooks/`, `.github/`, `semgrep-rules/`,
+`gitleaks/` and `policies/`, and sets `core.hooksPath` to `.githooks`. A file it has to replace is first copied to
+`.git/guard-backup/<time>/`; your other files are left alone. If the project already uses other git hooks (for example
+Husky), it stops without changing anything. `--replace-hooks` installs anyway, and your old hooks stop running.
+
+## What it catches
+Here `guard.sh` runs on a sample project with a config file that loads `child_process`, a `postinstall` script
+and a tracked `.env` file:
+
+```text
+$ scripts/security/guard.sh
+✗ next.config.js: config file uses eval/child_process/exec/network
+✗ package.json: install lifecycle script present
+✗ .env: env file is tracked by git — run: git rm --cached .env (then rotate its secrets)
+
+repo-guard FAILED. Review the files above; do not run install/build until resolved.
+```
+
+(Paths shortened; the real output shows full paths.)
+
+## Other ways to install
+You can also copy the cloned folder into your project and run it from there:
+
+    cp -R node-wfx-attack-security-guard /path/to/project/
     cd /path/to/project && ./node-wfx-attack-security-guard/install.sh
 
-It distributes the files to where they are needed (`scripts/`, `.githooks/`, `.github/`), turns on the git hooks,
-and scans. Once installed, the copied `node-wfx-attack-security-guard/` folder removes itself from the project (the installed files
-do not need it); add `--keep-folder` to keep it. To update, copy the folder in and run it again.
-`--target /path` installs into a different repo and leaves this folder where it is.
+Once installed, the copied folder removes itself from the project (the installed files do not need it);
+add `--keep-folder` to keep it. To update, copy the folder in and run it again.
 
 ## What it does
-- **guard.sh** (runs first, before any npm code): fails on obfuscated/minified code, whitespace-padded hidden code,
-  eval/child_process in config files, unknown root files, npm install-lifecycle scripts, `node <file> &&` prefixes in
-  npm scripts, git/URL dependencies, curl|sh patterns.
-- **validate.sh**: guard → `npm ci --ignore-scripts` → audit → tsc → lint/test/build.
-- **Git hooks** (`core.hooksPath .githooks`): pre-commit = guard, pre-push = validate,
-  **pre-merge-commit** = guard before a local merge commit, **post-merge** = guard after a merge/pull (warns + tells you to `git reset --hard ORIG_HEAD`),
-  **post-commit** = guard after every commit, including one made with `--no-verify`; on failure it
-  auto-undoes the commit (`git reset --soft`, nothing lost — files stay staged) unless `GUARD_AUTOUNDO=0`.
-  Note: git skips pre-merge-commit on fast-forward merges; post-merge still catches those.
-- **GitHub Actions** `validate.yml`: **before merge** on every PR (into any branch) and merge queue; **after merge** on push to **any branch**,
-  with an auto-opened issue if the post-merge run fails.
+- **guard.sh** (runs first, before any npm code): flags known obfuscator-payload shapes, whitespace-padded hidden code,
+  eval/child_process in config files, unknown root files, committed `.env` files, npm install-lifecycle scripts,
+  `node <file>` prefixes and preloads in npm scripts, git/URL dependencies, curl|sh patterns.
+- **Credential check** on commit and push: common key, token and password shapes and key or backup files
+  (`.pem`, `.key`, `.bak`, `.backup`, `.dump`, ...) in the changed files. Add `guard:allow` to a line with a confirmed
+  fake value. It only knows common shapes, so install gitleaks for a fuller scan.
+- **validate.sh**: guard → gitleaks and semgrep (if installed) → `npm ci --ignore-scripts` → audit → tsc → lint/test/build.
+  At a local terminal you can choose to push past a gitleaks or semgrep finding; CI cannot.
+- **Git hooks**: pre-commit checks the working tree and the staged content, pre-push checks each outgoing commit and then runs validate,
+  pre-merge-commit and post-merge check merges and pulls, post-commit checks what was just committed.
+- **GitHub Actions** `validate.yml`: runs on every pull request, merge queue and push, and opens an issue if a
+  run after a push fails.
 - **Dependabot** template.
 
-## Auto-remove during merge
-`scripts/security/purge.sh` runs from the pre-merge-commit hook (non-fast-forward merges) and the post-merge hook (all merges and
-pulls, incl. fast-forward). It removes suspicious files the merge brought in and leaves the deletion **staged** — git has
-already written the merge commit by the time hooks run, so run `git commit` to record the removal.
-Each removed file is first saved, non-executable, in `.git/guard-quarantine/<time>/`. Only files the merge brought in are
-touched. Disable: `GUARD_PURGE=0`. To block malicious files from ever landing, rely on the CI check + branch protection.
+## Suspicious files in a merge
+The merge hooks **list** suspicious files and do not delete them, because a heuristic can flag legitimate code.
+To have them removed and the deletion staged, set `GUARD_PURGE=1`; `GUARD_PURGE=0` silences the list.
+A merge that fails the guard before the merge commit is stopped.
 
 ## Manual cleanup: `scripts/security/clean.sh`
-Scans the **whole working tree** (not just a merge diff) and removes anything guard.sh/purge.sh's content rules flag —
-content and file together, quarantined first the same way. **Dry run by default** — only lists findings:
+    scripts/security/clean.sh          # lists what would be removed; removes nothing
+    scripts/security/clean.sh --yes    # removes them; a copy is kept in .git/guard-quarantine/<time>/
 
-    scripts/security/clean.sh            # lists what would be removed; removes nothing
-    scripts/security/clean.sh --yes      # actually removes them (tracked files: staged for commit)
+It removes whole files only. A problem inside `package.json` has to be fixed by hand.
 
-Scope: file-removal only. It does not edit file contents, so something like a `node init && ` prefix inside
-`package.json` is a `guard.sh` finding but not a file to remove — fix that by hand, then `scripts/security/guard.sh` to confirm.
-
-## `--no-verify` cannot be refused outright — but a bad commit no longer sticks
-`git commit --no-verify` / `git push --no-verify` / `git merge --no-verify` are git's own, by-design bypass:
-they skip pre-commit, commit-msg, pre-push and pre-merge-commit. **No hook can run *before* that commit exists
-and still see it — the hook being skipped is the whole mechanism**, true of every hook framework, not just this.
-`post-commit` is the exception: git has no bypass flag for it, so it always runs, and on failure it immediately
-**undoes the commit** (`git reset --soft HEAD~1`) — nothing is lost, your changes stay staged exactly as they
-were. So a commit that fails the security checks exists for a fraction of a second and then doesn't, instead of silently
-being left in history. (`post-merge` still only warns, since a merge can carry several legitimate commits
-alongside a bad file — that one needs a human to review before deciding, via `git reset --hard ORIG_HEAD`.)
-This still cannot stop a *push* of a commit that's already standing (`pre-push` is skippable the same way), or
-the first commit in an empty repo (no parent to reset to). The real, unconditional gate for those is GitHub's
-own CI (`validate.yml`) plus a branch protection rule requiring the `guard`/`validate` checks — that runs on
-GitHub's infrastructure, not yours, so no local flag touches it. Treat the git hooks as a fast local trip-wire,
-and branch protection as the backstop that actually can't be bypassed.
+## About `--no-verify`
+`git commit --no-verify` skips pre-commit, but not post-commit. post-commit checks the files in that commit and, if
+they fail, moves the branch back to where it was before the commit. Your changes stay staged. It only warns for
+merge commits, rebases, a repo's first commit, or with `GUARD_AUTOUNDO=0`.
+Local hooks can still be bypassed (`--no-verify` on push, or changing `core.hooksPath`), so treat them as an early
+warning. Enforcement comes from CI plus branch protection.
 
 ## One-time GitHub settings (cannot be done by files; this is what makes it enforceable)
 Settings → Branches → rule for `main` (or a pattern like `*` to cover all branches):
 1. Require a pull request before merging.
 2. Require status checks: `guard`, `validate`.
 3. Block force pushes; don't allow bypassing.
+4. Add a `CODEOWNERS` file covering `.github/`, `scripts/`, `.githooks/`, `semgrep-rules/`, `gitleaks/` and
+   `package.json`, and require code owner review. CI runs the scripts from the pull request itself, so without this a
+   pull request can weaken its own check.
 Also: enable 2FA on every account with write access, and review new collaborators/tokens.
 
-## Limits (be honest)
-This is defence in depth, not a guarantee. Heuristics can miss clever payloads and can flag legit minified files
-(tune with `GUARD_MAX_LINE`). It cannot tell you *how* a file got into a repo — if unknown files appear, check
-your machine (editor extensions, other tools/scripts run in the folder) and rotate any secrets.
+## Limits
+This is defence in depth, not a guarantee. It uses pattern matching, so it can miss payloads and can flag legitimate
+files. In particular:
+- `eval` and `child_process` in ordinary source files are left to semgrep.
+- In `dist/`, `build/`, `public/`, `vendor/` and `*.min.js`, only the obfuscator-payload shape is checked.
+- `node_modules/` is not scanned.
+- It takes several seconds on a repo with about a thousand files.
 
-## One-file install / update (recommended)
-    cd /Users/rpadev/Official/node/node-wfx-attack-security-guard && ./build.sh        # only after editing template/
+It cannot tell you *how* a file got into a repo. If unknown files appear, check your machine and rotate any secrets.
+
+## Development
+    test/run.sh     # behaviour tests, each in a throwaway repo
+    ./build.sh      # after editing template/
+
+## One-file install / update
+    cd node-wfx-attack-security-guard && ./build.sh        # only after editing template/
     ./dist/repo-guard-setup.sh /path/to/any/repo
 The generated `dist/repo-guard-setup.sh` embeds the whole kit — copy that single file anywhere. Running it again
-**updates** an existing install (changed files get a `.bak`; `dependabot.yml` is create-only so your
-edits are never overwritten). A copy of the file placed inside the target repo deletes itself after installing
-(`--keep` to keep it). Optional shell alias: `alias node-wfx-attack-security-guard='/Users/rpadev/Official/node/node-wfx-attack-security-guard/dist/repo-guard-setup.sh'`.
+**updates** an existing install (replaced files are backed up to `.git/guard-backup/`; `dependabot.yml` is
+create-only so your edits are never overwritten). A copy of the file placed inside the target repo deletes itself
+after installing (`--keep` to keep it). Optional shell alias, run from the cloned folder:
+`alias node-wfx-attack-security-guard="$PWD/dist/repo-guard-setup.sh"`.
 Deliberately not `curl | sh`: the guard itself flags that pattern.

@@ -1,7 +1,7 @@
-# Semgrep rules targeting the SHAPE of the obfuscated payload found in this incident (javascript-
+# Semgrep rules targeting the SHAPE of the obfuscated payload used in supply-chain attacks (javascript-
 # obfuscator-style output), not instance-specific identifier names (those are randomized per build).
-# `languages: [generic]` makes these apply to ANY file regardless of extension — the actual
-# malicious sample in this incident had no extension at all, so JS/TS-only rules never saw it.
+# `languages: [generic]` makes these apply to ANY file regardless of extension — the such
+# payloads can have no extension at all, so JS/TS-only rules never saw it.
 # Same signatures as scripts/security/guard.sh's check 3b / scripts/security/purge.sh's reason(), as a second,
 # independent detection path using an industry-standard scanner instead of only bash+grep.
 rules:
@@ -34,7 +34,7 @@ rules:
       seen in malicious payloads that patch `global`/`module` at load time. Treat as high-risk.
     patterns:
       - pattern-regex: \(global,\s*(require|module|exports)
-    # Markdown is prose, not executable code — exclude it so docs that *describe* this incident's
+    # Markdown is prose, not executable code — exclude it so docs that *describe* this
     # payload shape (e.g. policies/incident-response.md) don't self-trip on the literal snippet.
     paths:
       exclude:
