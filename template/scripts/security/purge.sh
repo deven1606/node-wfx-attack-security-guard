@@ -46,7 +46,7 @@ reason() {  # prints a reason if file $1 is suspicious
   [ "$hits" -ge 3 ] && { echo "matches known obfuscator-payload shape ($hits/6 markers)"; return; }
 }
 
-q="$(git rev-parse --absolute-git-dir)/guard-quarantine/$(date +%Y%m%d-%H%M%S)"
+q="${GUARD_QUARANTINE:-$(git rev-parse --git-common-dir | xargs -I{} sh -c 'cd "{}" && pwd -P')/guard-quarantine/$(date +%Y%m%d-%H%M%S)}"
 removed=0; found=0
 while IFS= read -r f; do
   [ -n "$f" ] && [ -f "$f" ] || continue

@@ -340,6 +340,11 @@ put 'scripts/security/clean.sh' 755  <<'RG_EOF_12'
 # Usage:
 #   scripts/security/clean.sh          # DRY RUN — lists what would be removed, removes nothing
 #   scripts/security/clean.sh --yes    # actually removes the listed files (tracked ones are staged for commit)
+#   scripts/security/clean.sh --all-branches [--yes]
+#       # same, for EVERY local branch (dry run unless --yes). Each other branch gets one new commit
+#       # that deletes the flagged files; its old tip is kept as refs/guard-backup/<branch>/<time>
+#       # and the files are quarantined. The branch you have checked out is skipped (run clean.sh
+#       # there). No history is rewritten and nothing is pushed; push the branches yourself.
 #
 # Scope: this only removes FILES the content-scanning rules in guard.sh/purge.sh flag (obfuscated
 # code, hidden whitespace-padded payloads, the known obfuscator-payload shape, eval/child_process
@@ -349,8 +354,38 @@ put 'scripts/security/clean.sh' 755  <<'RG_EOF_12'
 set -uo pipefail
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "✗ not inside a git repo" >&2; exit 1; }
 cd "$root"
-yes=0
-case "${1:-}" in --yes|-y) yes=1 ;; "") ;; *) echo "usage: scripts/security/clean.sh [--yes]" >&2; exit 2 ;; esac
+yes=0; allb=0
+for a in "$@"; do case "$a" in --yes|-y) yes=1 ;; --all-branches) allb=1 ;; *) echo "usage: scripts/security/clean.sh [--all-branches] [--yes]" >&2; exit 2 ;; esac; done
+
+if [ "$allb" -eq 1 ]; then
+  common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+    checked_out="$(git worktree list --porcelain | sed -n 's|^branch refs/heads/||p')"
+  changed=0
+  for br in $(git for-each-ref --format='%(refname:short)' refs/heads); do
+    if printf '%s\n' "$checked_out" | grep -qxF -- "$br"; then
+      echo "- $br: checked out here/in a worktree, skipped (run clean.sh inside it)" >&2; continue; fi
+    export GUARD_QUARANTINE="$common/guard-quarantine/$stamp/$br"
+    wt="$(mktemp -d)"
+    git worktree add -q --detach "$wt" "refs/heads/$br" || { rm -rf "$wt"; continue; }
+    out="$(cd "$wt" && "$root/scripts/security/purge.sh" --all $( [ "$yes" -eq 1 ] && echo --yes ) 2>&1)"
+    if [ -n "$out" ]; then
+      echo "== $br ==" >&2; printf '%s\n' "$out" >&2
+      if [ "$yes" -eq 1 ] && ! git -C "$wt" diff --cached --quiet; then
+        old="$(git rev-parse "refs/heads/$br")"
+        git -C "$wt" -c user.name="repo-guard" -c user.email="repo-guard@localhost" \
+          commit -q --no-verify -m "security: remove suspicious files (repo-guard)" \
+          && git update-ref "refs/heads/$br" "$(git -C "$wt" rev-parse HEAD)" "$old" \
+          && git update-ref "refs/guard-backup/$br/$stamp" "$old" \
+          && { echo "   committed on $br; previous tip kept as refs/guard-backup/$br/$stamp" >&2; changed=$((changed+1)); }
+      fi
+    fi
+    git worktree remove --force "$wt"
+  done
+  [ "$yes" -eq 1 ] || echo "(dry run — re-run with --all-branches --yes)" >&2
+  [ "$yes" -eq 1 ] && echo "Done: $changed branch(es) updated. Restore one with: git branch -f <branch> refs/guard-backup/<branch>/$stamp. Push the branches yourself." >&2
+  exit 0
+fi
 
 if [ "$yes" -eq 1 ]; then
   "$root/scripts/security/purge.sh" --all --yes
@@ -639,7 +674,7 @@ reason() {  # prints a reason if file $1 is suspicious
   [ "$hits" -ge 3 ] && { echo "matches known obfuscator-payload shape ($hits/6 markers)"; return; }
 }
 
-q="$(git rev-parse --absolute-git-dir)/guard-quarantine/$(date +%Y%m%d-%H%M%S)"
+q="${GUARD_QUARANTINE:-$(git rev-parse --git-common-dir | xargs -I{} sh -c 'cd "{}" && pwd -P')/guard-quarantine/$(date +%Y%m%d-%H%M%S)}"
 removed=0; found=0
 while IFS= read -r f; do
   [ -n "$f" ] && [ -f "$f" ] || continue
