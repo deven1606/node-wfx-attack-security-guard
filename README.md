@@ -4,7 +4,8 @@
 
 ## Install
     git clone https://github.com/deven1606/node-wfx-attack-security-guard
-    ./node-wfx-attack-security-guard/install.sh --target /path/to/your/project
+    node node-wfx-attack-security-guard/install.js --target /path/to/your/project   # Mac, Linux, Windows
+    # Mac/Linux alternative: ./node-wfx-attack-security-guard/install.sh --target /path/to/your/project
     cd /path/to/your/project && git status    # review, then commit the new files
 
 **Before you run it:** the installer adds files under `scripts/security/`, `.githooks/`, `.github/`, `semgrep-rules/`,
@@ -74,6 +75,14 @@ A merge that fails the guard before the merge commit is stopped.
 ## Manual cleanup: `scripts/security/clean.sh`
     scripts/security/clean.sh          # lists what would be removed; removes nothing
     scripts/security/clean.sh --yes    # removes them; a copy is kept in .git/guard-quarantine/<time>/
+
+### All branches
+    scripts/security/clean.sh --all-branches          # dry run: lists flagged files on every local branch
+    scripts/security/clean.sh --all-branches --yes    # one removal commit per branch
+
+Each branch's old tip is kept as `refs/guard-backup/<branch>/<time>` (undo: `git branch -f <branch> refs/guard-backup/<branch>/<time>`),
+and removed files are saved to `.git/guard-quarantine/<time>/<branch>/`. The checked-out branch is skipped (run `clean.sh --yes` on it).
+Local branches only; nothing is pushed and no history is rewritten. This also runs automatically on `git push` (see above).
 
 It removes whole files only. A problem inside `package.json` has to be fixed by hand.
 
