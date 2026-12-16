@@ -27,6 +27,17 @@ repo-guard FAILED. Review the files above; do not run install/build until resolv
 
 (Paths shortened; the real output shows full paths.)
 
+## macOS, Linux and Windows (one command)
+
+Needs Node and git. On Windows also install [Git for Windows](https://git-scm.com/download/win) (it provides bash).
+From your project folder, in Terminal, PowerShell or CMD:
+
+    node node-wfx-attack-security-guard/install.js
+
+Options pass through (`--target <dir>`, `--replace-hooks`, `--keep-folder`); the target defaults to the current folder.
+On Windows, do not double-click `install.sh`. For the one-file installer:
+`& "C:\Program Files\Git\bin\bash.exe" repo-guard-setup.sh`.
+
 ## Other ways to install
 You can also copy the cloned folder into your project and run it from there:
 
@@ -54,6 +65,10 @@ add `--keep-folder` to keep it. To update, copy the folder in and run it again.
 ## Suspicious files in a merge
 The merge hooks **list** suspicious files and do not delete them, because a heuristic can flag legitimate code.
 To have them removed and the deletion staged, set `GUARD_PURGE=1`; `GUARD_PURGE=0` silences the list.
+
+**On push:** after the pushed commits pass the checks, `pre-push` also removes suspicious files from every other local branch
+(one removal commit per branch; old tip kept as `refs/guard-backup/<branch>/<time>`, files quarantined in `.git/guard-quarantine/`).
+It never pushes or rewrites history. Turn it off with `GUARD_PURGE_BRANCHES=0`.
 A merge that fails the guard before the merge commit is stopped.
 
 ## Manual cleanup: `scripts/security/clean.sh`

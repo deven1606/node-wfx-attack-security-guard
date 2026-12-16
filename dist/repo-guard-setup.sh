@@ -110,6 +110,13 @@ while read -r _ local_sha _ remote_sha; do
     fi
   done
 done
+# The pushed commits are clean, so also remove suspicious files from every OTHER local branch.
+# Each branch gets one removal commit; its old tip is kept as refs/guard-backup/<branch>/<time> and
+# the files are quarantined in .git/guard-quarantine/. Nothing is pushed or rewritten.
+# Set GUARD_PURGE_BRANCHES=0 to turn this off.
+if [ "${GUARD_PURGE_BRANCHES:-1}" != "0" ]; then
+  ( unset $(git rev-parse --local-env-vars); "$root/scripts/security/clean.sh" --all-branches --yes ) >&2 || true
+fi
 exec "$root/scripts/security/validate.sh"
 RG_EOF_5
 put '.github/dependabot.yml' 644 keep <<'RG_EOF_6'
