@@ -207,10 +207,10 @@ if [ "$bad" -ne 0 ]; then
   # remove. Many findings (.env, package.json, git remote) have to be fixed by hand. The files are
   # named before asking, because removal covers the whole tree. Opt out: GUARD_ASK_REMOVE=0.
   if [ "${GUARD_ASK_REMOVE:-1}" != "0" ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] && { : </dev/tty; } 2>/dev/null; then
-    removable="$("$ROOT/scripts/security/purge.sh" --all 2>&1 | grep '^would remove: ')"
+    removable="$("$ROOT/scripts/security/purge.sh" --all 2>&1 | grep -E '^(would (remove|fix): |    )')"
     if [ -n "$removable" ]; then
       printf '%s\n' "$removable" >&2
-      printf "Remove the file(s) listed above? A copy is kept in .git/guard-quarantine/. [y/N] " >&2
+      printf "Remove/fix the file(s) listed above? A copy of each original is kept in .git/guard-quarantine/. [y/N] " >&2
       read -r reply </dev/tty || reply=""
       case "$reply" in
         y|Y|yes|YES)
@@ -220,7 +220,7 @@ if [ "$bad" -ne 0 ]; then
           ;;
       esac
     else
-      echo "Fix the findings above by hand; there is no file to remove automatically." >&2
+      echo "Fix the findings above by hand; nothing can be removed or repaired automatically." >&2
     fi
   fi
   exit 1

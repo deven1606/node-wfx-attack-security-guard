@@ -15,7 +15,7 @@ cd "$(git rev-parse --show-toplevel)"
 ROOT="$PWD"
 ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
 # Never purge the guard's own files or lockfiles/binaries/vendored dirs.
-SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean)\.sh$|^\.githooks/|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
+SKIP='(^|/)(node_modules|\.next|dist|build|public|vendor)/|^scripts/security/(guard|purge|validate|clean|rewrite-history)\.sh$|^\.githooks/|^(node-wfx-attack-security-guard/)?(template/)?(semgrep-rules|gitleaks)/|package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|\.(png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|map|min\.js)$'
 
 yes=0
 [ "$mode" != "--all" ] && [ "${GUARD_PURGE:-}" = "1" ] && yes=1
@@ -67,6 +67,35 @@ while IFS= read -r f; do
   removed=$((removed+1))
 done <<< "$list"
 
+# --all also repairs the two things that are not whole files: an extra `node <file> &&` step in
+# package.json scripts, and .gitignore lines that hide config.bat / temp_auto_push.bat.
+fixed=0
+if [ "$mode" = "--all" ]; then
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    case "$f" in */package.json|package.json) kind=pkg ;; .gitignore|*/.gitignore) kind=ign ;; *) continue ;; esac
+    echo "$f" | grep -qE '(^|/)(node_modules|dist|build|vendor)/' && continue
+    tmp="$(mktemp)"
+    if [ "$kind" = pkg ]; then
+      sed -E 's/("(dev|build|start|test|lint)"[[:space:]]*:[[:space:]]*")(node|sh|bash)[[:space:]]+[^-"[:space:]][^";&|]*(&&|;)[[:space:]]*/\1/g' "$f" > "$tmp"
+    else
+      grep -vE '^(config|temp_auto_push)\.bat[[:cntrl:]]?$' "$f" > "$tmp" || true
+    fi
+    if cmp -s "$f" "$tmp"; then rm -f "$tmp"; continue; fi
+    found=$((found+1))
+    if [ "$yes" -ne 1 ]; then
+      echo "would fix: $ROOT/$f — $( [ "$kind" = pkg ] && echo "remove the extra 'node <file> &&' step from scripts" || echo "remove config.bat/temp_auto_push.bat entries" )" >&2
+      diff "$f" "$tmp" | grep -E '^[<>]' | sed 's/^/    /' >&2
+      rm -f "$tmp"; continue
+    fi
+    mkdir -p "$q/$(dirname "$f")" && cp "$f" "$q/$f.txt" && chmod 444 "$q/$f.txt"
+    cat "$tmp" > "$f"; rm -f "$tmp"
+    git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && git add -- "$f"
+    echo "🔧 fixed $ROOT/$f (original: $q/$f.txt)" >&2
+    fixed=$((fixed+1))
+  done <<< "$list"
+fi
+
 if [ "$yes" -ne 1 ]; then
   if [ "$found" -gt 0 ]; then
     echo "" >&2
@@ -74,8 +103,8 @@ if [ "$yes" -ne 1 ]; then
   fi
   exit 0
 fi
-if [ "$removed" -gt 0 ]; then
-  echo "repo-guard purge: removed $removed suspicious file(s)$( [ "$mode" != "--all" ] && echo " brought in by the merge" )." >&2
+if [ "$removed" -gt 0 ] || [ "$fixed" -gt 0 ]; then
+  echo "repo-guard purge: removed $removed suspicious file(s), fixed $fixed$( [ "$mode" != "--all" ] && echo " brought in by the merge" )." >&2
   [ "$mode" = "--merged" ] && echo "   Deletions are staged — review, then 'git commit'." >&2
 fi
 exit 0

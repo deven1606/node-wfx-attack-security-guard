@@ -90,7 +90,23 @@ Each branch's old tip is kept as `refs/guard-backup/<branch>/<time>` (undo: `git
 and removed files are saved to `.git/guard-quarantine/<time>/<branch>/`. The checked-out branch is skipped (run `clean.sh --yes` on it).
 Local branches only; nothing is pushed and no history is rewritten. This also runs automatically on `git push` (see above).
 
-It removes whole files only. A problem inside `package.json` has to be fixed by hand.
+Besides removing whole files, `clean.sh` repairs two things in place: an extra `node <file> &&` step at the start of a
+`build`/`start`/`dev`/`test`/`lint` script in any `package.json`, and `config.bat` / `temp_auto_push.bat` lines in `.gitignore`.
+The dry run prints each change as a diff; `--yes` applies it, stages tracked files, and saves the original to
+`.git/guard-quarantine/`. A legitimate `node scripts/x.js && tsc` step would be stripped too, so read the dry run first.
+`guard.sh` offers this fix when it fails in a terminal. Other problems inside `package.json` still need a manual fix.
+
+## Erase it from history too: `scripts/security/rewrite-history.sh`
+    scripts/security/rewrite-history.sh          # dry run: which local branches/tags have traces in their history
+    scripts/security/rewrite-history.sh --yes    # rewrite every local branch and tag
+
+`clean.sh` only fixes the latest commit of each branch; the bad lines stay in older commits. This rewrites every commit to
+drop `config.bat` / `temp_auto_push.bat`, their `.gitignore` entries and the extra `node <file> &&` script step.
+**It changes commit hashes** and needs a force-push, so it never pushes: you run `git push --force-with-lease origin --all`
+(and `--tags`) yourself, and everyone else must re-clone or `git reset --hard origin/<branch>`. Old tips are saved in
+`refs/guard-history-backup/` (undo: `git branch -f <branch> refs/guard-history-backup/heads/<branch>`). It refuses on a dirty
+tree or unfinished merge, covers local refs only (fetch remote-only branches first with `clean.sh --all-branches --pull`),
+and removes only these known traces, not arbitrary files. Rotate any secret that was exposed regardless.
 
 ## About `--no-verify`
 `git commit --no-verify` skips pre-commit, but not post-commit. post-commit checks the files in that commit and, if
