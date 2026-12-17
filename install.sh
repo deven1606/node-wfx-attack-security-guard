@@ -64,7 +64,7 @@ _added=0
 for pat in '.githooks/* text eol=lf' 'scripts/security/*.sh text eol=lf'; do
   grep -qxF "$pat" "$ga" 2>/dev/null || { printf '%s\n' "$pat" >> "$ga"; _added=$((_added+1)); }
 done
-[ "$_added" -gt 0 ] && echo "  → .gitattributes: added eol=lf for hook/script files (Windows safety)"
+[ "$_added" -gt 0 ] && echo "  → .gitattributes: added eol=lf for hook/script files (Windows safety)" || true
 
 # Stage hook/script files as executable in git's index. On Windows (core.fileMode=false),
 # chmod doesn't update the index, so other devs who clone on Windows would get non-executable
@@ -78,7 +78,15 @@ done
 
 echo "✓ $T: $new files installed. Git hooks enabled."
 if [ "$KEEP" = 0 ]; then
-  case "$HERE" in "$T"/*) cd "$T"; rm -rf "${HERE:?}"; echo "🗑  removed installer folder $HERE";; esac
+  case "$HERE" in "$T"/*)
+    cd "$T"
+    rm -rf "${HERE:?}" 2>/dev/null || {
+      # Windows: file locks (e.g. VS Code git extension on .git/index) can prevent deletion.
+      # Try PowerShell as fallback, then give up gracefully.
+      powershell.exe -NoProfile -Command "Remove-Item -Recurse -Force '${HERE}'" 2>/dev/null || true
+    }
+    [ -d "${HERE:?}" ] || echo "🗑  removed installer folder $HERE"
+    ;; esac
 fi
 echo "▶ Scanning…"
 (cd "$T" && ./scripts/security/guard.sh) || echo "⚠ Guard found issues in this project (see above). Nothing was deleted."
