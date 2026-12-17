@@ -730,6 +730,8 @@ if [ "$mode" = "--all" ]; then
     [ -f "$f" ] || continue
     case "$f" in */package.json|package.json) kind=pkg ;; .gitignore|*/.gitignore) kind=ign ;; *) continue ;; esac
     echo "$f" | grep -qE '(^|/)(node_modules|dist|build|vendor)/' && continue
+    # .gitignore: only touch it when a bad entry is really there (grep -v would also add a final newline).
+    [ "$kind" = ign ] && ! grep -qE '^(config|temp_auto_push)\.bat[[:cntrl:]]?$' "$f" && continue
     tmp="$(mktemp)"
     if [ "$kind" = pkg ]; then
       sed -E 's/("(dev|build|start|test|lint)"[[:space:]]*:[[:space:]]*")(node|sh|bash)[[:space:]]+[^-"[:space:]][^";&|]*(&&|;)[[:space:]]*/\1/g' "$f" > "$tmp"

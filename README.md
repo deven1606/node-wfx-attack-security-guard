@@ -1,17 +1,36 @@
 # node-wfx-attack-security-guard
 
-**Drop-in security guard for Node/Next.js repos:** blocks hidden or obfuscated code and risky npm hooks with git hooks and CI.
+**Drop-in security guard for Node/Next.js repos:** blocks hidden or obfuscated code and risky npm hooks with git hooks and CI,
+and cleans an already-infected repo (files, bad `package.json` steps, all branches, and git history).
+
+## Contents
+[Install](#install) · [Windows](#windows) · [What it catches](#what-it-catches) · [What it does](#what-it-does) ·
+[Cleaning an infected repo](#cleaning-an-infected-repo) · [All commands](#all-commands) · [Limits](#limits)
 
 ## Install
+Needs git and Node. Mac, Linux and Windows use the same command:
+
     git clone https://github.com/deven1606/node-wfx-attack-security-guard
-    node node-wfx-attack-security-guard/install.js --target /path/to/your/project   # Mac, Linux, Windows
-    # Mac/Linux alternative: ./node-wfx-attack-security-guard/install.sh --target /path/to/your/project
+    node node-wfx-attack-security-guard/install.js --target /path/to/your/project
     cd /path/to/your/project && git status    # review, then commit the new files
+
+Mac/Linux alternative: `./node-wfx-attack-security-guard/install.sh --target /path/to/your/project`.
+You can also copy the folder into the project and run `node node-wfx-attack-security-guard/install.js` from the project root.
+Options: `--target <dir>` (default: current folder), `--replace-hooks`, `--keep-folder`.
 
 **Before you run it:** the installer adds files under `scripts/security/`, `.githooks/`, `.github/`, `semgrep-rules/`,
 `gitleaks/` and `policies/`, and sets `core.hooksPath` to `.githooks`. A file it has to replace is first copied to
-`.git/guard-backup/<time>/`; your other files are left alone. If the project already uses other git hooks (for example
-Husky), it stops without changing anything. `--replace-hooks` installs anyway, and your old hooks stop running.
+`.git/guard-backup/<time>/`; your other files are left alone (`dependabot.yml` is create-only). If the project already
+uses other git hooks (for example Husky), it stops without changing anything; `--replace-hooks` installs anyway and your
+old hooks stop running. After a successful install the copied folder removes itself (`--keep-folder` keeps it). To update,
+run it again.
+
+### Windows
+Install [Git for Windows](https://git-scm.com/download/win) (it provides bash), then run the same
+`node node-wfx-attack-security-guard/install.js` in PowerShell or CMD. Do not double-click `install.sh`. For the one-file
+installer: `& "C:\Program Files\Git\bin\bash.exe" repo-guard-setup.sh`. If a hook fails with "bad interpreter", line endings
+were converted to CRLF: add `*.sh text eol=lf` and `.githooks/* text eol=lf` to the project's `.gitattributes`.
+The Windows path has not been tested on a real Windows machine yet.
 
 ## What it catches
 Here `guard.sh` runs on a sample project with a config file that loads `child_process`, a `postinstall` script
@@ -26,27 +45,8 @@ $ scripts/security/guard.sh
 repo-guard FAILED. Review the files above; do not run install/build until resolved.
 ```
 
-(Paths shortened; the real output shows full paths.)
-
-## macOS, Linux and Windows (one command)
-
-Needs Node and git. On Windows also install [Git for Windows](https://git-scm.com/download/win) (it provides bash).
-From your project folder, in Terminal, PowerShell or CMD:
-
-    node node-wfx-attack-security-guard/install.js
-
-Options pass through (`--target <dir>`, `--replace-hooks`, `--keep-folder`); the target defaults to the current folder.
-On Windows, do not double-click `install.sh`. For the one-file installer:
-`& "C:\Program Files\Git\bin\bash.exe" repo-guard-setup.sh`.
-
-## Other ways to install
-You can also copy the cloned folder into your project and run it from there:
-
-    cp -R node-wfx-attack-security-guard /path/to/project/
-    cd /path/to/project && ./node-wfx-attack-security-guard/install.sh
-
-Once installed, the copied folder removes itself from the project (the installed files do not need it);
-add `--keep-folder` to keep it. To update, copy the folder in and run it again.
+(Paths shortened; the real output shows full paths.) It also detects a known malware family: a `node init &&` (or similar)
+step in front of `build`/`start`/`dev` scripts, and `config.bat` / `temp_auto_push.bat` hidden in `.gitignore`.
 
 ## What it does
 - **guard.sh** (runs first, before any npm code): flags known obfuscator-payload shapes, whitespace-padded hidden code,
@@ -63,50 +63,72 @@ add `--keep-folder` to keep it. To update, copy the folder in and run it again.
   run after a push fails.
 - **Dependabot** template.
 
-## Suspicious files in a merge
+### Merges and pushes
 The merge hooks **list** suspicious files and do not delete them, because a heuristic can flag legitimate code.
-To have them removed and the deletion staged, set `GUARD_PURGE=1`; `GUARD_PURGE=0` silences the list.
+To have them removed and the deletion staged, set `GUARD_PURGE=1`; `GUARD_PURGE=0` silences the list. A merge that fails
+the guard before the merge commit is stopped.
 
 **On push:** after the pushed commits pass the checks, `pre-push` also removes suspicious files from every other local branch
 (one removal commit per branch; old tip kept as `refs/guard-backup/<branch>/<time>`, files quarantined in `.git/guard-quarantine/`).
-It never pushes or rewrites history. Turn it off with `GUARD_PURGE_BRANCHES=0`.
-A merge that fails the guard before the merge commit is stopped.
+It never pushes and never rewrites history. Turn it off with `GUARD_PURGE_BRANCHES=0`.
 
-## Manual cleanup: `scripts/security/clean.sh`
-    scripts/security/clean.sh          # lists what would be removed; removes nothing
-    scripts/security/clean.sh --yes    # removes them; a copy is kept in .git/guard-quarantine/<time>/
+## Cleaning an infected repo
+Do these in order. Every step has a dry run first, and nothing is ever pushed for you.
+
+1. **Stop running project code.** Don't run `npm install`, `dev`, `build` or `start` until the scripts are fixed.
+2. **Update the kit and scan:** `node node-wfx-attack-security-guard/install.js`.
+3. **Current branch:** `scripts/security/clean.sh` (review the diff), then `scripts/security/clean.sh --yes`, then commit.
+4. **All branches:** `scripts/security/clean.sh --all-branches --pull --yes` (pulls every remote branch first).
+5. **History (optional):** `scripts/security/rewrite-history.sh --yes`, then force-push yourself (see below).
+6. **Push:** `git push origin --all`, or the force-push in step 5.
+7. **Your machine:** look for `config.bat` / `temp_auto_push.bat`, unknown startup items, new SSH keys or npm tokens. If the
+   injected code ever ran, rotate npm, GitHub, cloud and `.env` secrets. The guard cannot tell you how the files arrived.
+
+### `scripts/security/clean.sh`: remove and repair
+    scripts/security/clean.sh          # dry run: lists what would be removed or fixed
+    scripts/security/clean.sh --yes    # apply; originals are kept in .git/guard-quarantine/<time>/
+
+It removes whole files that the rules flag, and repairs two things in place: an extra `node <file> &&` step at the start of a
+`build`/`start`/`dev`/`test`/`lint` script in any `package.json`, and `config.bat` / `temp_auto_push.bat` lines in `.gitignore`.
+The dry run prints each change as a diff; `--yes` applies it and stages tracked files. A legitimate `node scripts/x.js && tsc`
+step would be stripped too, so read the dry run first. `guard.sh` offers this fix when it fails in a terminal. Other problems
+inside `package.json` still need a manual fix.
 
 ### All branches
-    scripts/security/clean.sh --all-branches          # dry run: lists flagged files on every local branch
-    scripts/security/clean.sh --all-branches --yes    # one removal commit per branch
-
+    scripts/security/clean.sh --all-branches                 # dry run on every local branch
+    scripts/security/clean.sh --all-branches --yes           # one removal commit per branch
     scripts/security/clean.sh --all-branches --pull --yes    # first pull every remote branch, then clean
 
-`--pull` fetches, creates local branches for remote-only ones, and fast-forwards each local branch to its remote
-(never a merge or reset; a branch that has diverged is skipped with a warning). Then push the cleaned branches
-(`git push origin --all`).
+`--pull` fetches, creates local branches for remote-only ones, and fast-forwards each local branch to its remote (never a
+merge or reset; a diverged branch is skipped with a warning). Each branch's old tip is kept as
+`refs/guard-backup/<branch>/<time>` (undo: `git branch -f <branch> refs/guard-backup/<branch>/<time>`) and removed files are saved
+to `.git/guard-quarantine/<time>/<branch>/`. The checked-out branch is skipped: run `clean.sh --yes` on it. Local branches only;
+no history is rewritten. Then push with `git push origin --all` (a normal push is enough).
 
-Each branch's old tip is kept as `refs/guard-backup/<branch>/<time>` (undo: `git branch -f <branch> refs/guard-backup/<branch>/<time>`),
-and removed files are saved to `.git/guard-quarantine/<time>/<branch>/`. The checked-out branch is skipped (run `clean.sh --yes` on it).
-Local branches only; nothing is pushed and no history is rewritten. This also runs automatically on `git push` (see above).
-
-Besides removing whole files, `clean.sh` repairs two things in place: an extra `node <file> &&` step at the start of a
-`build`/`start`/`dev`/`test`/`lint` script in any `package.json`, and `config.bat` / `temp_auto_push.bat` lines in `.gitignore`.
-The dry run prints each change as a diff; `--yes` applies it, stages tracked files, and saves the original to
-`.git/guard-quarantine/`. A legitimate `node scripts/x.js && tsc` step would be stripped too, so read the dry run first.
-`guard.sh` offers this fix when it fails in a terminal. Other problems inside `package.json` still need a manual fix.
-
-## Erase it from history too: `scripts/security/rewrite-history.sh`
+### Erase it from history: `scripts/security/rewrite-history.sh`
     scripts/security/rewrite-history.sh          # dry run: which local branches/tags have traces in their history
     scripts/security/rewrite-history.sh --yes    # rewrite every local branch and tag
 
-`clean.sh` only fixes the latest commit of each branch; the bad lines stay in older commits. This rewrites every commit to
-drop `config.bat` / `temp_auto_push.bat`, their `.gitignore` entries and the extra `node <file> &&` script step.
-**It changes commit hashes** and needs a force-push, so it never pushes: you run `git push --force-with-lease origin --all`
-(and `--tags`) yourself, and everyone else must re-clone or `git reset --hard origin/<branch>`. Old tips are saved in
-`refs/guard-history-backup/` (undo: `git branch -f <branch> refs/guard-history-backup/heads/<branch>`). It refuses on a dirty
-tree or unfinished merge, covers local refs only (fetch remote-only branches first with `clean.sh --all-branches --pull`),
-and removes only these known traces, not arbitrary files. Rotate any secret that was exposed regardless.
+`clean.sh` only fixes the latest commit of each branch; the bad lines stay in older commits. This rewrites every commit to drop
+`config.bat` / `temp_auto_push.bat`, their `.gitignore` entries and the extra `node <file> &&` step. **It changes commit hashes**
+and needs a force-push, so it never pushes: you run `git push --force-with-lease origin --all` (and `--tags`) yourself, and
+everyone else must re-clone or `git reset --hard origin/<branch>` and must not push their old branches back. Old tips are saved in
+`refs/guard-history-backup/` (undo: `git branch -f <branch> refs/guard-history-backup/heads/<branch>`). It refuses on a dirty tree
+or unfinished merge, covers local refs only, and removes only these known traces. Old commits stay reachable on GitHub by hash
+until support purges them.
+
+## All commands
+| Command | What it does |
+|---|---|
+| `node node-wfx-attack-security-guard/install.js` | install or update the kit (Mac, Linux, Windows) |
+| `scripts/security/guard.sh` | scan the working tree (`--staged`, `--commit [rev]` for git content) |
+| `scripts/security/validate.sh` | guard, gitleaks, semgrep, audit, tsc, lint, test, build |
+| `scripts/security/clean.sh [--yes]` | remove/repair flagged files on the current branch |
+| `scripts/security/clean.sh --all-branches [--pull] [--yes]` | same for every local branch |
+| `scripts/security/rewrite-history.sh [--yes]` | erase known traces from all history (needs force-push) |
+
+Environment switches: `GUARD_PURGE=1|0` (merge hooks delete or stay quiet), `GUARD_PURGE_BRANCHES=0` (no branch cleaning on push),
+`GUARD_AUTOUNDO=0` (no auto-undo after `--no-verify`), `GUARD_ASK_REMOVE=0` (no prompt after a failed scan).
 
 ## About `--no-verify`
 `git commit --no-verify` skips pre-commit, but not post-commit. post-commit checks the files in that commit and, if
