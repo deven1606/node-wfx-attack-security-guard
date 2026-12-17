@@ -486,8 +486,8 @@ if [ -d .githooks ]; then
   for h in $REQUIRED_HOOKS; do
     if [ ! -e ".githooks/$h" ]; then
       flag "$ROOT/.githooks/$h is missing — repo-guard's git hooks are broken (renamed or deleted?)"
-    elif [ ! -x ".githooks/$h" ]; then
-      flag "$ROOT/.githooks/$h exists but isn't executable — run: chmod +x .githooks/$h"
+    elif [ ! -x ".githooks/$h" ] && ! git ls-files -s ".githooks/$h" 2>/dev/null | grep -qE '^100755'; then
+      flag "$ROOT/.githooks/$h exists but isn't executable — run: git update-index --chmod=+x .githooks/$h"
     fi
   done
 else

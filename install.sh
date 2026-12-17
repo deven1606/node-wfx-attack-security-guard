@@ -56,6 +56,26 @@ while IFS= read -r rel; do
 done < <(cd "$SRC" && find . -type f ! -name .DS_Store | sed 's|^\./||' | sort)
 
 git -C "$T" config core.hooksPath .githooks
+
+# Ensure shell scripts keep LF line endings in the target repo. Without this, Windows git
+# (core.autocrlf=true) converts \n→\r\n on checkout, breaking the #!/usr/bin/env bash shebang.
+ga="$T/.gitattributes"
+_added=0
+for pat in '.githooks/* text eol=lf' 'scripts/security/*.sh text eol=lf'; do
+  grep -qxF "$pat" "$ga" 2>/dev/null || { printf '%s\n' "$pat" >> "$ga"; _added=$((_added+1)); }
+done
+[ "$_added" -gt 0 ] && echo "  → .gitattributes: added eol=lf for hook/script files (Windows safety)"
+
+# Stage hook/script files as executable in git's index. On Windows (core.fileMode=false),
+# chmod doesn't update the index, so other devs who clone on Windows would get non-executable
+# hooks. --add --chmod=+x fixes the mode in the index without changing anything else.
+for _f in .githooks/post-commit .githooks/post-merge .githooks/pre-commit \
+           .githooks/pre-merge-commit .githooks/pre-push \
+           scripts/security/clean.sh scripts/security/guard.sh scripts/security/purge.sh \
+           scripts/security/rewrite-history.sh scripts/security/validate.sh; do
+  [ -f "$T/$_f" ] && git -C "$T" update-index --add --chmod=+x -- "$_f" 2>/dev/null || true
+done
+
 echo "✓ $T: $new files installed. Git hooks enabled."
 if [ "$KEEP" = 0 ]; then
   case "$HERE" in "$T"/*) cd "$T"; rm -rf "${HERE:?}"; echo "🗑  removed installer folder $HERE";; esac
