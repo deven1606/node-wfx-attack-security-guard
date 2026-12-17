@@ -347,7 +347,9 @@ put 'scripts/security/clean.sh' 755  <<'RG_EOF_12'
 # Usage:
 #   scripts/security/clean.sh          # DRY RUN — lists what would be removed, removes nothing
 #   scripts/security/clean.sh --yes    # actually removes the listed files (tracked ones are staged for commit)
-#   scripts/security/clean.sh --all-branches [--yes]
+#   scripts/security/clean.sh --all-branches [--pull] [--yes]
+#       # --pull first fetches and fast-forwards every local branch to its remote (remote-only branches
+#       # become local; diverged ones are skipped), so the cleanup covers what is on the remote too.
 #       # same, for EVERY local branch (dry run unless --yes). Each other branch gets one new commit
 #       # that deletes the flagged files; its old tip is kept as refs/guard-backup/<branch>/<time>
 #       # and the files are quarantined. The branch you have checked out is skipped (run clean.sh
@@ -361,14 +363,32 @@ put 'scripts/security/clean.sh' 755  <<'RG_EOF_12'
 set -uo pipefail
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "✗ not inside a git repo" >&2; exit 1; }
 cd "$root"
-yes=0; allb=0
-for a in "$@"; do case "$a" in --yes|-y) yes=1 ;; --all-branches) allb=1 ;; *) echo "usage: scripts/security/clean.sh [--all-branches] [--yes]" >&2; exit 2 ;; esac; done
+yes=0; allb=0; pull=0
+for a in "$@"; do case "$a" in --yes|-y) yes=1 ;; --all-branches) allb=1 ;; --pull) pull=1 ;; *) echo "usage: scripts/security/clean.sh [--all-branches [--pull]] [--yes]" >&2; exit 2 ;; esac; done
 
 if [ "$allb" -eq 1 ]; then
   common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
   stamp="$(date +%Y%m%d-%H%M%S)"
     checked_out="$(git worktree list --porcelain | sed -n 's|^branch refs/heads/||p')"
   changed=0
+  if [ "$pull" -eq 1 ]; then
+    # Bring every remote branch into its local branch first (fast-forward only, never a merge or reset).
+    git fetch --all --prune -q || echo "! fetch failed; continuing with what is already local" >&2
+    cur="$(git symbolic-ref -q --short HEAD || true)"
+    while read -r ref; do
+      br="${ref#refs/remotes/*/}"; [ "$br" = "HEAD" ] && continue
+      if ! git show-ref -q --verify "refs/heads/$br"; then
+        git branch -q --track "$br" "$ref" && echo "+ $br: created from $ref" >&2; continue; fi
+      if git merge-base --is-ancestor "refs/heads/$br" "$ref"; then
+        [ "$(git rev-parse "refs/heads/$br")" = "$(git rev-parse "$ref")" ] && continue
+        if [ "$br" = "$cur" ]; then git merge -q --ff-only "$ref" && echo "↓ $br: updated" >&2 || echo "! $br: could not fast-forward (local changes?)" >&2
+        elif printf '%s\n' "$checked_out" | grep -qxF -- "$br"; then echo "! $br: checked out in another worktree, not updated" >&2
+        else git update-ref "refs/heads/$br" "$ref" && echo "↓ $br: updated" >&2; fi
+      elif ! git merge-base --is-ancestor "$ref" "refs/heads/$br"; then
+        echo "! $br: local and remote have diverged, not updated (resolve by hand)" >&2
+      fi
+    done < <(git for-each-ref --format='%(refname)' refs/remotes)
+  fi
   for br in $(git for-each-ref --format='%(refname:short)' refs/heads); do
     if printf '%s\n' "$checked_out" | grep -qxF -- "$br"; then
       echo "- $br: checked out here/in a worktree, skipped (run clean.sh inside it)" >&2; continue; fi

@@ -80,6 +80,12 @@ A merge that fails the guard before the merge commit is stopped.
     scripts/security/clean.sh --all-branches          # dry run: lists flagged files on every local branch
     scripts/security/clean.sh --all-branches --yes    # one removal commit per branch
 
+    scripts/security/clean.sh --all-branches --pull --yes    # first pull every remote branch, then clean
+
+`--pull` fetches, creates local branches for remote-only ones, and fast-forwards each local branch to its remote
+(never a merge or reset; a branch that has diverged is skipped with a warning). Then push the cleaned branches
+(`git push origin --all`).
+
 Each branch's old tip is kept as `refs/guard-backup/<branch>/<time>` (undo: `git branch -f <branch> refs/guard-backup/<branch>/<time>`),
 and removed files are saved to `.git/guard-quarantine/<time>/<branch>/`. The checked-out branch is skipped (run `clean.sh --yes` on it).
 Local branches only; nothing is pushed and no history is rewritten. This also runs automatically on `git push` (see above).
