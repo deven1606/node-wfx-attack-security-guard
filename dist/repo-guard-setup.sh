@@ -95,8 +95,13 @@ put '.githooks/pre-push' 755  <<'RG_EOF_5'
 #!/usr/bin/env bash
 # First check every commit about to leave this machine (credentials, key files, bad code),
 # then run the full validation. Git passes the refs being pushed on stdin.
+# If a commit is flagged and a human is at the keyboard, ask y/N whether to remove the flagged
+# files from the UNPUSHED commits (purge.sh --unpushed: backup ref + quarantine copy kept, pushed
+# history untouched). The push is then stopped once so you can review and push again.
+# Opt out of the question: GUARD_ASK_REMOVE=0.
 root="$(git rev-parse --show-toplevel)"
-while read -r _ local_sha _ remote_sha; do
+failed="$(mktemp)"; trap 'rm -f "${failed:?}"' EXIT
+while read -r local_ref local_sha _ remote_sha; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # deleting a branch
   if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     commits="$(git rev-list "$remote_sha..$local_sha")"
@@ -104,12 +109,29 @@ while read -r _ local_sha _ remote_sha; do
     commits="$(git rev-list "$local_sha" --not --remotes)"
   fi
   for c in $commits; do
-    if ! "$root/scripts/security/guard.sh" --commit "$c"; then
+    if ! GUARD_ASK_REMOVE=0 "$root/scripts/security/guard.sh" --commit "$c"; then
       echo "✗ push blocked: fix commit $(git log -1 --format='%h %s' "$c")" >&2
-      exit 1
+      printf '%s %s\n' "$local_ref" "$remote_sha" >> "$failed"
+      break
     fi
   done
 done
+if [ -s "$failed" ]; then
+  if [ "${GUARD_ASK_REMOVE:-1}" != "0" ] && [ -z "${CI:-}" ] && { : </dev/tty; } 2>/dev/null; then
+    printf "\nRemove the flagged files from the unpushed commit(s) above? Originals are kept in .git/guard-quarantine/ and the old branch tip in refs/guard-backup/. [y/N] " >&2
+    read -r reply </dev/tty || reply=""
+    case "$reply" in
+      y|Y|yes|YES)
+        ok=1
+        while read -r ref rsha; do
+          ( unset $(git rev-parse --local-env-vars); "$root/scripts/security/purge.sh" --unpushed "$ref" "$rsha" ) || ok=0
+        done < "$failed"
+        [ "$ok" = 1 ] && echo "Cleaned. Review with 'git log --stat', then run 'git push' again (this push was stopped so the cleaned commits are what gets sent)." >&2
+        ;;
+    esac
+  fi
+  exit 1
+fi
 # The pushed commits are clean, so also remove suspicious files from every OTHER local branch.
 # Each branch gets one removal commit; its old tip is kept as refs/guard-backup/<branch>/<time> and
 # the files are quarantined in .git/guard-quarantine/. Nothing is pushed or rewritten.
@@ -659,6 +681,10 @@ put 'scripts/security/purge.sh' 755  <<'RG_EOF_14'
 # Modes:  --index   (pre-merge-commit: files staged by the merge)
 #         --merged  (post-merge: files changed between ORIG_HEAD and HEAD)
 #         --all     (manual, via scripts/security/clean.sh: the WHOLE working tree, tracked + untracked)
+#         --unpushed <branch-ref> [<remote-sha>]  (pre-push, after a y/N prompt: rewrite ONLY the commits
+#                   that are not on the remote yet, so the flagged files are gone from them. The old tip is
+#                   kept as refs/guard-backup/<branch>/<time>. Pushed history is never touched.)
+#         --dir     (internal: used inside the rewrite above, works on the plain directory it runs in)
 # Every mode only LISTS by default. A heuristic can flag legitimate code, so removal is opt-in:
 #   --all --yes     remove (manual)
 #   GUARD_PURGE=1   let the merge hooks remove and stage the deletion
@@ -666,7 +692,30 @@ put 'scripts/security/purge.sh' 755  <<'RG_EOF_14'
 set -uo pipefail
 mode="${1:---merged}"
 [ "$mode" != "--all" ] && [ "${GUARD_PURGE:-}" = "0" ] && exit 0
-cd "$(git rev-parse --show-toplevel)"
+if [ "$mode" = "--unpushed" ]; then
+  ref="${2:-}"; base="${3:-}"
+  cd "$(git rev-parse --show-toplevel)" || exit 1
+  case "$ref" in refs/heads/*) ;; *) echo "✗ only branches can be cleaned (got '${ref:-none}')" >&2; exit 1 ;; esac
+  if [ -n "$(git status --porcelain --untracked-files=no)" ] || [ -e "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
+    echo "✗ commit or stash your changes first; nothing was changed." >&2; exit 1; fi
+  if git cat-file -e "$base^{commit}" 2>/dev/null && [ -n "${base//0/}" ]; then range=("$ref" "^$base"); else range=("$ref" --not --remotes); fi
+  [ -n "$(git rev-list "${range[@]}" | head -1)" ] || { echo "✗ no unpushed commits on $ref" >&2; exit 1; }
+  stamp="$(date +%Y%m%d-%H%M%S)"; br="${ref#refs/heads/}"
+  common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+  filter="$(mktemp)"; selfcopy="$(mktemp)"; trap 'rm -f "${filter:?}" "${selfcopy:?}"' EXIT
+  cp "$0" "$selfcopy"; chmod +x "$selfcopy"   # the filter must not be replaceable by an old commit's copy
+  printf '#!/usr/bin/env bash\nGUARD_QUARANTINE=%q exec %q --dir >/dev/null 2>&1\n' "$common/guard-quarantine/$stamp/$br" "$selfcopy" > "$filter"
+  chmod +x "$filter"
+  old="$(git rev-parse "$ref")"
+  git update-ref "refs/guard-backup/$br/$stamp" "$old"
+  ( unset $(git rev-parse --local-env-vars)
+    FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --prune-empty --tree-filter "$filter" -- "${range[@]}" >&2 ) \
+    || { echo "✗ rewrite failed; restore with: git branch -f $br refs/guard-backup/$br/$stamp" >&2; exit 1; }
+  git for-each-ref --format='%(refname)' refs/original | while read -r r; do git update-ref -d "$r"; done
+  echo "✓ $br: unpushed commits rewritten without the flagged files. Previous tip: refs/guard-backup/$br/$stamp; removed files saved in $common/guard-quarantine/$stamp/$br/" >&2
+  exit 0
+fi
+[ "$mode" = "--dir" ] || cd "$(git rev-parse --show-toplevel)"
 ROOT="$PWD"
 ALLOW='LICENSE|LICENCE|README|Makefile|Dockerfile|Procfile|NOTICE|AUTHORS|CHANGELOG|Gemfile|Rakefile|Justfile'
 # Never purge the guard's own files or lockfiles/binaries/vendored dirs.
@@ -680,7 +729,8 @@ case "$mode" in
             list=$(git diff --name-only --diff-filter=AM ORIG_HEAD HEAD) ;;
   --all)    [ "${2:-}" = "--yes" ] && yes=1
             list=$(git ls-files -co --exclude-standard) ;;
-  *) echo "usage: purge.sh --index|--merged|--all [--yes]" >&2; exit 2 ;;
+  --dir)    yes=1; list=$(find . \( -name node_modules -o -name .git \) -prune -o -type f -print | sed 's|^\./||') ;;
+  *) echo "usage: purge.sh --index|--merged|--all [--yes]|--unpushed <ref> [<remote-sha>]" >&2; exit 2 ;;
 esac
 
 reason() {  # prints a reason if file $1 is suspicious
@@ -701,7 +751,9 @@ reason() {  # prints a reason if file $1 is suspicious
   [ "$hits" -ge 3 ] && { echo "matches known obfuscator-payload shape ($hits/6 markers)"; return; }
 }
 
-q="${GUARD_QUARANTINE:-$(git rev-parse --git-common-dir | xargs -I{} sh -c 'cd "{}" && pwd -P')/guard-quarantine/$(date +%Y%m%d-%H%M%S)}"
+tracked() { [ "$mode" != "--dir" ] && git ls-files --error-unmatch -- "$1" >/dev/null 2>&1; }
+if [ "$mode" = "--dir" ]; then q="${GUARD_QUARANTINE:?}"; else
+q="${GUARD_QUARANTINE:-$(git rev-parse --git-common-dir | xargs -I{} sh -c 'cd "{}" && pwd -P')/guard-quarantine/$(date +%Y%m%d-%H%M%S)}"; fi
 removed=0; found=0
 while IFS= read -r f; do
   [ -n "$f" ] && [ -f "$f" ] || continue
@@ -712,8 +764,8 @@ while IFS= read -r f; do
     echo "would remove: $ROOT/$f — $r" >&2
     continue
   fi
-  mkdir -p "$q/$(dirname "$f")" && cp "$f" "$q/$f.txt" && chmod 444 "$q/$f.txt"
-  if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+  mkdir -p "$q/$(dirname "$f")" && cp -f "$f" "$q/$f.txt" && chmod 444 "$q/$f.txt"
+  if tracked "$f"; then
     git rm -qf -- "$f"
   else
     rm -f -- "${f:?}"
@@ -725,7 +777,7 @@ done <<< "$list"
 # --all also repairs the two things that are not whole files: an extra `node <file> &&` step in
 # package.json scripts, and .gitignore lines that hide config.bat / temp_auto_push.bat.
 fixed=0
-if [ "$mode" = "--all" ]; then
+if [ "$mode" = "--all" ] || [ "$mode" = "--dir" ]; then
   while IFS= read -r f; do
     [ -f "$f" ] || continue
     case "$f" in */package.json|package.json) kind=pkg ;; .gitignore|*/.gitignore) kind=ign ;; *) continue ;; esac
@@ -745,9 +797,9 @@ if [ "$mode" = "--all" ]; then
       diff "$f" "$tmp" | grep -E '^[<>]' | sed 's/^/    /' >&2
       rm -f "$tmp"; continue
     fi
-    mkdir -p "$q/$(dirname "$f")" && cp "$f" "$q/$f.txt" && chmod 444 "$q/$f.txt"
+    mkdir -p "$q/$(dirname "$f")" && cp -f "$f" "$q/$f.txt" && chmod 444 "$q/$f.txt"
     cat "$tmp" > "$f"; rm -f "$tmp"
-    git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && git add -- "$f"
+    tracked "$f" && git add -- "$f"
     echo "🔧 fixed $ROOT/$f (original: $q/$f.txt)" >&2
     fixed=$((fixed+1))
   done <<< "$list"

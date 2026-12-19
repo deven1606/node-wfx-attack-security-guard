@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # First check every commit about to leave this machine (credentials, key files, bad code),
 # then run the full validation. Git passes the refs being pushed on stdin.
+# If a commit is flagged and a human is at the keyboard, ask y/N whether to remove the flagged
+# files from the UNPUSHED commits (purge.sh --unpushed: backup ref + quarantine copy kept, pushed
+# history untouched). The push is then stopped once so you can review and push again.
+# Opt out of the question: GUARD_ASK_REMOVE=0.
 root="$(git rev-parse --show-toplevel)"
-while read -r _ local_sha _ remote_sha; do
+failed="$(mktemp)"; trap 'rm -f "${failed:?}"' EXIT
+while read -r local_ref local_sha _ remote_sha; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # deleting a branch
   if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     commits="$(git rev-list "$remote_sha..$local_sha")"
@@ -10,12 +15,29 @@ while read -r _ local_sha _ remote_sha; do
     commits="$(git rev-list "$local_sha" --not --remotes)"
   fi
   for c in $commits; do
-    if ! "$root/scripts/security/guard.sh" --commit "$c"; then
+    if ! GUARD_ASK_REMOVE=0 "$root/scripts/security/guard.sh" --commit "$c"; then
       echo "✗ push blocked: fix commit $(git log -1 --format='%h %s' "$c")" >&2
-      exit 1
+      printf '%s %s\n' "$local_ref" "$remote_sha" >> "$failed"
+      break
     fi
   done
 done
+if [ -s "$failed" ]; then
+  if [ "${GUARD_ASK_REMOVE:-1}" != "0" ] && [ -z "${CI:-}" ] && { : </dev/tty; } 2>/dev/null; then
+    printf "\nRemove the flagged files from the unpushed commit(s) above? Originals are kept in .git/guard-quarantine/ and the old branch tip in refs/guard-backup/. [y/N] " >&2
+    read -r reply </dev/tty || reply=""
+    case "$reply" in
+      y|Y|yes|YES)
+        ok=1
+        while read -r ref rsha; do
+          ( unset $(git rev-parse --local-env-vars); "$root/scripts/security/purge.sh" --unpushed "$ref" "$rsha" ) || ok=0
+        done < "$failed"
+        [ "$ok" = 1 ] && echo "Cleaned. Review with 'git log --stat', then run 'git push' again (this push was stopped so the cleaned commits are what gets sent)." >&2
+        ;;
+    esac
+  fi
+  exit 1
+fi
 # The pushed commits are clean, so also remove suspicious files from every OTHER local branch.
 # Each branch gets one removal commit; its old tip is kept as refs/guard-backup/<branch>/<time> and
 # the files are quarantined in .git/guard-quarantine/. Nothing is pushed or rewritten.

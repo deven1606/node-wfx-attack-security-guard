@@ -72,6 +72,11 @@ the guard before the merge commit is stopped.
 (one removal commit per branch; old tip kept as `refs/guard-backup/<branch>/<time>`, files quarantined in `.git/guard-quarantine/`).
 It never pushes and never rewrites history. Turn it off with `GUARD_PURGE_BRANCHES=0`.
 
+**When a push is blocked:** if a commit you are pushing is flagged, `pre-push` asks `[y/N]` whether to remove the flagged files from
+your **unpushed** commits (`purge.sh --unpushed`). Yes rewrites only those commits (already-pushed history is untouched; old tip kept as
+`refs/guard-backup/<branch>/<time>`, originals quarantined), then stops the push once, so run `git push` again. Needs a clean working
+tree and a terminal. Skip the question with `GUARD_ASK_REMOVE=0`.
+
 ## Cleaning an infected repo
 Do these in order. Every step has a dry run first, and nothing is ever pushed for you.
 
