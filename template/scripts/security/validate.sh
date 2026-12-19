@@ -29,6 +29,24 @@ if command -v gitleaks >/dev/null 2>&1; then
   cfg=(); [ -f gitleaks/.gitleaks.toml ] && cfg=(--config gitleaks/.gitleaks.toml)
   gitleaks detect --source . --no-banner --verbose "${cfg[@]}" || {
     echo "✗ gitleaks found a secret in history — see the file/line above.";
+    # Dummy/test values: record their fingerprints in .gitleaksignore so this (and CI) passes next time.
+    # Only offered at a real terminal. Real secrets must be rotated and removed instead, never ignored.
+    if [ -z "${CI:-}" ] && { : </dev/tty; } 2>/dev/null; then
+      read -r -p "  Are ALL findings above dummy/test values? Mark them safe in .gitleaksignore? [y/N] " reply </dev/tty || reply="n"
+      case "$reply" in
+        y|Y|yes|YES)
+          rep="$(mktemp)"
+          gitleaks detect --source . --no-banner --redact "${cfg[@]}" --report-format json --report-path "$rep" >/dev/null 2>&1 || true
+          fps="$(grep -oE '"Fingerprint": *"[^"]+"' "$rep" | sed -E 's/.*: *"(.*)"/\1/' | sort -u)"; rm -f "$rep"
+          if [ -n "$fps" ]; then
+            touch .gitleaksignore
+            printf '%s\n' "$fps" | while read -r fp; do grep -qxF -- "$fp" .gitleaksignore || echo "$fp" >> .gitleaksignore; done
+            echo "  ✓ $(printf '%s\n' "$fps" | wc -l | tr -d ' ') finding(s) recorded in .gitleaksignore."
+            echo "  Commit it, then push again — CI reads the committed file:  git add .gitleaksignore && git commit -m 'chore: allow dummy gitleaks findings' && git push"
+            exit 1
+          fi ;;
+      esac
+    fi
     confirm_override || { echo "Do not push until resolved."; exit 1; }
   }
 else

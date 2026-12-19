@@ -21,6 +21,15 @@ secretGroup = 1
 description = "Empty env value followed by the next variable name"
 regexes = ['''^[A-Z][A-Z0-9_]*=(""|'')?$''']
 
+# A line containing "guard:allow" (same marker guard.sh honours) is a confirmed-fake value.
+[[allowlists]]
+description = "Lines marked guard:allow"
+regexTarget = "line"
+regexes = ['''guard:allow''']
+
+# Findings already in OLD commits cannot be annotated. validate.sh offers to record them in
+# .gitleaksignore (fingerprints, picked up automatically by gitleaks, locally and in CI).
+
 # To allowlist a confirmed-safe match later (gitleaks rejects an empty allowlist), uncomment and
 # fill in at least one of commits/paths/regexes/stopwords — never add a real credential here:
 # [[allowlists]]
