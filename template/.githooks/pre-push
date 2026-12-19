@@ -7,7 +7,8 @@
 # Opt out of the question: GUARD_ASK_REMOVE=0.
 root="$(git rev-parse --show-toplevel)"
 failed="$(mktemp)"; trap 'rm -f "${failed:?}"' EXIT
-while read -r local_ref local_sha _ remote_sha; do
+remote_name="${1:-}"
+while read -r local_ref local_sha remote_ref remote_sha; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # deleting a branch
   if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
     commits="$(git rev-list "$remote_sha..$local_sha")"
@@ -17,7 +18,7 @@ while read -r local_ref local_sha _ remote_sha; do
   for c in $commits; do
     if ! GUARD_ASK_REMOVE=0 "$root/scripts/security/guard.sh" --commit "$c"; then
       echo "✗ push blocked: fix commit $(git log -1 --format='%h %s' "$c")" >&2
-      printf '%s %s\n' "$local_ref" "$remote_sha" >> "$failed"
+      printf '%s %s %s\n' "$local_ref" "$remote_sha" "$remote_ref" >> "$failed"
       break
     fi
   done
@@ -29,10 +30,22 @@ if [ -s "$failed" ]; then
     case "$reply" in
       y|Y|yes|YES)
         ok=1
-        while read -r ref rsha; do
+        while read -r ref rsha _; do
           ( unset $(git rev-parse --local-env-vars); "$root/scripts/security/purge.sh" --unpushed "$ref" "$rsha" ) || ok=0
         done < "$failed"
-        [ "$ok" = 1 ] && echo "Cleaned. Review with 'git log --stat', then run 'git push' again (this push was stopped so the cleaned commits are what gets sent)." >&2
+        if [ "$ok" = 1 ]; then
+          echo "Cleaned. This push is stopped (it still points at the old commits); the cleaned commits have not been sent yet." >&2
+          printf "Push the cleaned branch(es) now? (review first with 'git log --stat'; no force needed) [y/N] " >&2
+          read -r reply2 </dev/tty || reply2=""
+          case "$reply2" in
+            y|Y|yes|YES)
+              while read -r ref _ rref; do
+                ( unset $(git rev-parse --local-env-vars); git push "$remote_name" "$ref:$rref" ) >&2 \
+                  && echo "✓ pushed ${ref#refs/heads/}" >&2 || echo "✗ push failed; run 'git push' yourself" >&2
+              done < "$failed" ;;
+            *) echo "Not pushed. When ready: git push" >&2 ;;
+          esac
+        fi
         ;;
     esac
   fi
