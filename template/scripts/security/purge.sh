@@ -20,7 +20,9 @@ if [ "$mode" = "--unpushed" ]; then
   cd "$(git rev-parse --show-toplevel)" || exit 1
   case "$ref" in refs/heads/*) ;; *) echo "✗ only branches can be cleaned (got '${ref:-none}')" >&2; exit 1 ;; esac
   if [ -n "$(git status --porcelain --untracked-files=no)" ] || [ -e "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
-    echo "✗ commit or stash your changes first; nothing was changed." >&2; exit 1; fi
+    echo "✗ uncommitted changes (or an unfinished merge) in the way; nothing was changed:" >&2
+    git status --short --untracked-files=no | head -15 >&2
+    echo "  Fix: git stash   (or commit them), then push again; afterwards: git stash pop" >&2; exit 1; fi
   if git cat-file -e "$base^{commit}" 2>/dev/null && [ -n "${base//0/}" ]; then range=("$ref" "^$base"); else range=("$ref" --not --remotes); fi
   [ -n "$(git rev-list "${range[@]}" | head -1)" ] || { echo "✗ no unpushed commits on $ref" >&2; exit 1; }
   stamp="$(date +%Y%m%d-%H%M%S)"; br="${ref#refs/heads/}"
