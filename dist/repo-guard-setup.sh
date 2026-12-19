@@ -738,7 +738,14 @@ case "$mode" in
             list=$(git diff --name-only --diff-filter=AM ORIG_HEAD HEAD) ;;
   --all)    [ "${2:-}" = "--yes" ] && yes=1
             list=$(git ls-files -co --exclude-standard) ;;
-  --dir)    yes=1; list=$(find . \( -name node_modules -o -name .git \) -prune -o -type f -print | sed 's|^\./||') ;;
+  --dir)    yes=1
+            # Speed: this runs once per rewritten commit, so first narrow the tree down with ONE recursive grep
+            # (any file that can possibly trip reason()), plus root files and the two files that get repaired.
+            list=$( { grep -rIlE --exclude-dir=node_modules --exclude-dir=.git -e '[[:space:]]{40,}[^[:space:]]' \
+                        -e "'push'|TextDecoder|Uint8Array|typeof module|\(global,|child_process|eval[[:space:]]*\(|new[[:space:]]+Function|exec(Sync)?\(|spawn(Sync)?\(" . 2>/dev/null
+                      find . -maxdepth 1 -type f
+                      find . \( -name node_modules -o -name .git \) -prune -o -type f \( -name package.json -o -name .gitignore \) -print
+                    } | sed 's|^\./||' | sort -u) ;;
   *) echo "usage: purge.sh --index|--merged|--all [--yes]|--unpushed <ref> [<remote-sha>]" >&2; exit 2 ;;
 esac
 
