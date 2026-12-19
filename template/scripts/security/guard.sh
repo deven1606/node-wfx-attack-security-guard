@@ -26,7 +26,7 @@ case "${1:-}" in
     fi
     while IFS= read -r -d '' f; do
       mkdir -p "$snap/$(dirname "$f")"
-      git show "$rev:$f" > "$snap/$f" 2>/dev/null || true   # submodules have no content
+      git show "$rev:$f" > "$snap/$f" 2>/dev/null || rm -f "$snap/$f"   # submodules (gitlinks) have no content: leave no empty placeholder file to be flagged
     done < <(list)
     (
       unset $(git rev-parse --local-env-vars)   # hooks export GIT_DIR/GIT_INDEX_FILE
