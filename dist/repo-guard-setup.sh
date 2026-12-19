@@ -953,7 +953,20 @@ if command -v gitleaks >/dev/null 2>&1; then
             touch .gitleaksignore
             printf '%s\n' "$fps" | while read -r fp; do grep -qxF -- "$fp" .gitleaksignore || echo "$fp" >> .gitleaksignore; done
             echo "  ✓ $(printf '%s\n' "$fps" | wc -l | tr -d ' ') finding(s) recorded in .gitleaksignore."
-            echo "  Commit it, then push again — CI reads the committed file:  git add .gitleaksignore && git commit -m 'chore: allow dummy gitleaks findings' && git push"
+            # CI reads the COMMITTED file, so suggest committing it now. Only .gitleaksignore is committed
+            # (nothing else that is staged). The push in progress cannot include the new commit, so it
+            # still stops here; run git push again.
+            read -r -p "  Commit .gitleaksignore now? [y/N] " reply </dev/tty || reply="n"
+            case "$reply" in
+              y|Y|yes|YES)
+                if ( unset $(git rev-parse --local-env-vars); git add -- .gitleaksignore \
+                     && git commit -q -m "chore: allow dummy gitleaks findings" -- .gitleaksignore ); then
+                  echo "  ✓ committed. Now run: git push"
+                else
+                  echo "  ✗ commit failed; run by hand: git add .gitleaksignore && git commit -m 'chore: allow dummy gitleaks findings'"
+                fi ;;
+              *) echo "  Not committed. CI needs it committed:  git add .gitleaksignore && git commit -m 'chore: allow dummy gitleaks findings' && git push" ;;
+            esac
             exit 1
           fi ;;
       esac
